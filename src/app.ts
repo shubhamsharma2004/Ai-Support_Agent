@@ -9,6 +9,7 @@ import {
   organizationsAdminRouter,
 } from './features/organizations/organizations.routes.js';
 import { organizationsService } from './features/organizations/organizations.service.js';
+import { retrievalRouter } from './features/retrieval/retrieval.routes.js';
 import {
   errorHandler,
   httpLogger,
@@ -48,6 +49,7 @@ export function createApp(): Express {
   // tenant once and isn't first offered to the (non-matching) KB routes.
   app.use('/api/v1/knowledge-bases/:kbId/documents', tenant, documentsRouter);
   app.use('/api/v1/knowledge-bases', tenant, knowledgeBasesRouter);
+  app.use('/api/v1/retrieval', tenant, retrievalRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
