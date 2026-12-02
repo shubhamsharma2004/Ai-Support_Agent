@@ -1,0 +1,27 @@
+{
+  "acme-gadgets": [
+    { "question": "How many days do I have to return something?", "expectedDocument": "refund-policy.txt" },
+    { "question": "Is there a fee if I return an opened item?", "expectedDocument": "refund-policy.txt" },
+    { "question": "When will my refund show up on my card?", "expectedDocument": "refund-policy.txt" },
+    { "question": "How much does express shipping cost?", "expectedDocument": "shipping-policy.txt" },
+    { "question": "Do you deliver to Canada?", "expectedDocument": "shipping-policy.txt" },
+    { "question": "My package never arrived, what should I do?", "expectedDocument": "shipping-policy.txt" },
+    { "question": "Can I pay with PayPal?", "expectedDocument": "faq.txt" },
+    { "question": "Do students get a discount?", "expectedDocument": "faq.txt" },
+    { "question": "When can I talk to a human agent?", "expectedDocument": "faq.txt" },
+    { "question": "How long is the warranty on the Smart Watch S2?", "expectedDocument": "warranty-policy.pdf" },
+    { "question": "Is water damage covered by the warranty?", "expectedDocument": "warranty-policy.pdf" },
+    { "question": "What is Acme Care+ and how much does it cost?", "expectedDocument": "warranty-policy.pdf" },
+    { "question": "What is the capital of France?", "expectedDocument": null },
+    { "question": "Can you recommend a good pizza recipe?", "expectedDocument": null }
+  ],
+  "evergreen-outfitters": [
+    { "question": "How long do I have to return a jacket?", "expectedDocument": "returns-policy.txt" },
+    { "question": "Do you repair broken zippers?", "expectedDocument": "returns-policy.txt" },
+    { "question": "Can I exchange for a different size?", "expectedDocument": "returns-policy.txt" },
+    { "question": "Do you ship to Europe?", "expectedDocument": "shipping-policy.txt" },
+    { "question": "How much is two-day shipping?", "expectedDocument": "shipping-policy.txt" },
+    { "question": "How long is the Smart Watch S2 warranty?", "expectedDocument": null },
+    { "question": "Who won the football world cup?", "expectedDocument": null }
+  ]
+}
