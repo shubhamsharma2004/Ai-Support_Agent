@@ -2,6 +2,7 @@ import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { healthRouter } from './features/health/health.routes.js';
+import { knowledgeBasesRouter } from './features/knowledge-bases/knowledge-bases.routes.js';
 import {
   currentOrganizationRouter,
   organizationsAdminRouter,
@@ -42,6 +43,7 @@ export function createApp(): Express {
 
   app.use('/api/v1/admin/organizations', requireAdmin, organizationsAdminRouter);
   app.use('/api/v1/organization', tenant, currentOrganizationRouter);
+  app.use('/api/v1/knowledge-bases', tenant, knowledgeBasesRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
