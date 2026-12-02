@@ -669,12 +669,16 @@ async function sendMessage(event) {
   const message = input.value.trim();
   if (!message || state.sending) return;
 
+  // Elements are kept as references, not looked up again later: the user may switch pages
+  // while the reply streams, and then the lookup would find nothing. Updating a detached
+  // element is harmless; the server still stores the whole turn.
+  const sendButton = $('#send-button');
+  const thread = $('#thread');
   state.sending = true;
-  $('#send-button').disabled = true;
+  sendButton.disabled = true;
   input.value = '';
   autosize(input);
   $('#suggestions').replaceChildren();
-  const thread = $('#thread');
   thread.querySelector('.empty')?.remove();
 
   try {
@@ -689,9 +693,11 @@ async function sendMessage(event) {
     thread.append(el('div', { class: 'message error' }, err.message));
   } finally {
     state.sending = false;
-    $('#send-button').disabled = false;
-    thread.scrollTop = thread.scrollHeight;
-    input.focus();
+    sendButton.disabled = false;
+    if (thread.isConnected) {
+      thread.scrollTop = thread.scrollHeight;
+      input.focus();
+    }
   }
 }
 

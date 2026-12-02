@@ -103,6 +103,10 @@ const fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
   if (route.startsWith('GET /api/v1/conversations?')) return fakeResponse({ items: [conversation] });
   if (route === 'GET /api/v1/conversations/conv-1') return fakeResponse(conversation);
   if (route === 'DELETE /api/v1/conversations/conv-1') return { ok: true, status: 204, json: async () => null, body: null };
+  if (route === 'POST /api/v1/conversations/conv-1/messages/stream' && (init.body as string).includes('slow reply')) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return streamResponse(sse([['delta', { text: 'Done.' }], ['done', { conversationId: 'conv-1', reply: 'Done.', citations: [], toolsUsed: [], usage: { totalTokens: 1 }, escalated: false, conversationStatus: 'open' }]]));
+  }
   if (route === 'POST /api/v1/conversations/conv-1/messages/stream') {
     return streamResponse(
       sse([
@@ -290,6 +294,19 @@ describe('web console', () => {
     await waitFor(() => requests.some((r) => r.method === 'DELETE' && r.url === '/api/v1/conversations/conv-1'));
     vi.unstubAllGlobals();
     vi.stubGlobal('fetch', fetchMock);
+  });
+
+  it('switching pages while a reply is still streaming causes no error', async () => {
+    location.hash = '#chat';
+    const input = await waitFor(() => document.querySelector<HTMLTextAreaElement>('#message-input'));
+    await waitFor(() => document.querySelector('#thread .message'));
+    input.value = 'slow reply please';
+    document.querySelector('#composer')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    location.hash = '#customers'; // leave before the reply arrives
+
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const toastNode = document.querySelector<HTMLElement>('#toast')!;
+    expect(toastNode.hidden || !toastNode.textContent?.includes('Cannot')).toBe(true);
   });
 
   it('a slow page finishing late never overwrites the page the user moved on to', async () => {
