@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import { conversationParams, createConversationBody, listConversationsQuery, sendMessageBody, updateConversationBody } from '../features/conversations/conversations.schema.js';
-import { customerParams, listCustomersQuery } from '../features/customers/customers.schema.js';
+import { createCustomerBody, createOrderBody, customerParams, listCustomersQuery } from '../features/customers/customers.schema.js';
 import { documentParams, knowledgeBaseParams as documentsKbParams, listDocumentsQuery } from '../features/documents/documents.schema.js';
 import { createKnowledgeBaseBody, knowledgeBaseParams, updateKnowledgeBaseBody } from '../features/knowledge-bases/knowledge-bases.schema.js';
 import { createOrganizationBody, promptVersionParams, updateSystemPromptBody } from '../features/organizations/organizations.schema.js';
@@ -113,6 +113,26 @@ export const API_CATALOG: Endpoint[] = [
 
   // --- Customers ---
   { method: 'get', path: '/api/v1/customers', tag: 'Customers', auth: 'tenant', summary: 'List customers', query: listCustomersQuery, responses: { 200: 'Customers', ...common } },
+  {
+    method: 'post', path: '/api/v1/customers', tag: 'Customers', auth: 'tenant',
+    summary: 'Add a customer (mock shop data)', body: createCustomerBody,
+    example: { name: 'Rohan Mehta', email: 'rohan.mehta@example.com', phone: '+91-98200-00001' },
+    responses: { 201: 'Customer', 409: 'Email already used in this org', ...common }, captures: { customerId: 'id' },
+  },
+  {
+    method: 'post', path: '/api/v1/customers/:customerId/orders', tag: 'Customers', auth: 'tenant',
+    summary: 'Add an order for a customer (mock shop data)', params: customerParams, body: createOrderBody,
+    example: {
+      orderNumber: 'GE-5001',
+      status: 'shipped',
+      currency: 'INR',
+      items: [{ name: 'Smart TV 55 inch', quantity: 1, unitPriceCents: 4_299_900 }],
+      carrier: 'Delhivery',
+      trackingNumber: 'DLV123456789',
+      estimatedDelivery: '2026-12-20',
+    },
+    responses: { 201: 'Order (total computed from items)', 404: 'Customer not found', 409: 'Order number already used in this org', ...common },
+  },
   { method: 'get', path: '/api/v1/customers/:customerId', tag: 'Customers', auth: 'tenant', summary: 'A customer with their orders', params: customerParams, responses: { 200: 'Customer with orders', 404: 'Not found', ...common } },
 
   // --- Conversations ---

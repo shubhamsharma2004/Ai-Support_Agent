@@ -4,6 +4,18 @@ import { customers, orders } from '../../shared/db/schema.js';
 import type { CustomerRow, OrderRow } from './customers.types.js';
 
 export const customersRepository = {
+  async insertCustomer(values: typeof customers.$inferInsert): Promise<CustomerRow> {
+    const [row] = await db.insert(customers).values(values).returning();
+    if (!row) throw new Error('insert into customers returned no row');
+    return row;
+  },
+
+  async insertOrder(values: typeof orders.$inferInsert): Promise<OrderRow> {
+    const [row] = await db.insert(orders).values(values).returning();
+    if (!row) throw new Error('insert into orders returned no row');
+    return row;
+  },
+
   async list(orgId: string, email?: string): Promise<CustomerRow[]> {
     return db
       .select()
