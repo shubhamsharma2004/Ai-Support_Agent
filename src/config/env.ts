@@ -44,6 +44,13 @@ export const envSchema = z
     EMBEDDING_DIM: z.coerce.number().int().positive().default(768),
     // Texts per embeddings request. Small batches stay under free-tier request size limits.
     EMBEDDING_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(32),
+    // Query embeddings are cached in Redis; a week is long since the same text always embeds the same.
+    EMBEDDING_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(7 * 24 * 60 * 60),
+
+    // Retrieval: how many chunks to return and the minimum cosine similarity (0..1) a chunk
+    // needs to count as relevant. Below the threshold the agent says it doesn't know.
+    RETRIEVAL_TOP_K: z.coerce.number().int().min(1).max(20).default(5),
+    RETRIEVAL_MIN_SCORE: z.coerce.number().min(0).max(1).default(0.6),
 
     // Uploaded files are stored on local disk under this directory.
     UPLOAD_DIR: z.string().min(1).default('./uploads'),
