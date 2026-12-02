@@ -2,6 +2,7 @@ import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
+import { createDocsRouter } from './docs/docs.routes.js';
 import { createConversationsRouter } from './features/conversations/conversations.routes.js';
 import { customersRouter } from './features/customers/customers.routes.js';
 import { documentsRouter } from './features/documents/documents.routes.js';
@@ -47,13 +48,19 @@ export function createApp(options: AppOptions = {}): Express {
   // Order matters: request id first so every later log line and error carries it.
   app.use(requestId);
   app.use(httpLogger);
-  app.use(helmet());
+  app.use(
+    helmet({
+      // upgrade-insecure-requests would make the Swagger UI at http://localhost try https.
+      contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } },
+    }),
+  );
   app.use(cors());
   // Small JSON limit: chat messages are short; file uploads use multipart, not JSON.
   app.use(express.json({ limit: '1mb' }));
 
   // Infra endpoints stay unversioned; business APIs live under /api/v1.
   app.use(healthRouter);
+  app.use('/docs', createDocsRouter());
 
   // This file is the composition root: the only place where shared middleware is
   // connected to feature services and infrastructure.
