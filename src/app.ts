@@ -1,0 +1,31 @@
+import cors from 'cors';
+import express, { type Express } from 'express';
+import helmet from 'helmet';
+import { healthRouter } from './features/health/health.routes.js';
+import { errorHandler, httpLogger, notFoundHandler, requestId } from './shared/middleware/index.js';
+
+/**
+ * Builds the Express app without starting a server, so tests can drive it
+ * in-process with Supertest and server.ts stays a thin entry point.
+ */
+export function createApp(): Express {
+  const app = express();
+
+  app.disable('x-powered-by');
+
+  // Order matters: request id first so every later log line and error carries it.
+  app.use(requestId);
+  app.use(httpLogger);
+  app.use(helmet());
+  app.use(cors());
+  // Small JSON limit: chat messages are short; file uploads use multipart, not JSON.
+  app.use(express.json({ limit: '1mb' }));
+
+  // Infra endpoints stay unversioned; business APIs live under /api/v1.
+  app.use(healthRouter);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}
