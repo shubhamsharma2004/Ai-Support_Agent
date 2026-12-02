@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, like, sql } from 'drizzle-orm';
 import { db } from '../../shared/db/client.js';
 import { tickets } from '../../shared/db/schema.js';
 import type { ListTicketsQuery } from './tickets.schema.js';
@@ -34,6 +34,29 @@ export const ticketsRepository = {
       .from(tickets)
       .where(and(eq(tickets.orgId, orgId), eq(tickets.id, ticketId)));
     return row;
+  },
+
+  /**
+   * A customer's tickets, newest first. With idPrefix, only tickets whose id starts with it
+   * (ticket references shown to customers are the first 8 hex characters of the id).
+   */
+  async listForCustomer(
+    orgId: string,
+    customerId: string,
+    options: { idPrefix?: string; limit: number },
+  ): Promise<TicketRow[]> {
+    return db
+      .select()
+      .from(tickets)
+      .where(
+        and(
+          eq(tickets.orgId, orgId),
+          eq(tickets.customerId, customerId),
+          options.idPrefix ? like(sql`${tickets.id}::text`, `${options.idPrefix}%`) : undefined,
+        ),
+      )
+      .orderBy(desc(tickets.createdAt))
+      .limit(options.limit);
   },
 
   async findOpenEscalation(orgId: string, conversationId: string): Promise<TicketRow | undefined> {

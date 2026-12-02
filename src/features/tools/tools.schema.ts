@@ -26,6 +26,15 @@ export const getOrderStatusArgs = z.object({
     .describe('The order number exactly as the customer gave it, e.g. "ORD-1001"'),
 });
 
+export const getTicketStatusArgs = z.object({
+  ticketReference: z
+    .string()
+    .trim()
+    .max(20)
+    .optional()
+    .describe('The ticket reference the customer gave, e.g. "TCK-1A2B3C4D". Omit it to list their recent tickets.'),
+});
+
 const priority = z.enum(['low', 'medium', 'high', 'urgent']);
 
 export const createSupportTicketArgs = z.object({

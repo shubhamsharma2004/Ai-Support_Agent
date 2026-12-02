@@ -19,7 +19,13 @@ export function formatMoney(cents: number, currency: string): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(cents / 100);
 }
 
-/** Short human-friendly ticket reference, e.g. "TCK-3F9A12BC". */
+/** Short human-friendly ticket reference, e.g. "TCK-3F9A12BC" (the first 8 hex digits of the id). */
 export function ticketReference(ticketId: string): string {
   return `TCK-${ticketId.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+}
+
+/** "TCK-3F9A12BC", "tck 3f9a12bc" or "3F9A12BC" -> "3f9a12bc" (an id prefix); null if malformed. */
+export function parseTicketReference(reference: string): string | null {
+  const match = /^(?:TCK[-\s]?)?([0-9a-f]{8})$/i.exec(reference.trim());
+  return match ? match[1]!.toLowerCase() : null;
 }

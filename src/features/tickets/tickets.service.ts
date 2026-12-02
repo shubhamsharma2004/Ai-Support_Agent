@@ -57,6 +57,22 @@ export const ticketsService = {
     return { ticket: toDto(row), alreadyEscalated: false };
   },
 
+  /**
+   * Tickets of one customer, for the agent's get_ticket_status tool. Always scoped to the
+   * customer, so a reference belonging to someone else is simply not found.
+   */
+  async listForCustomer(
+    orgId: string,
+    customerId: string,
+    idPrefix?: string,
+  ): Promise<TicketDto[]> {
+    const rows = await repo.listForCustomer(orgId, customerId, {
+      ...(idPrefix ? { idPrefix } : {}),
+      limit: idPrefix ? 1 : 5,
+    });
+    return rows.map(toDto);
+  },
+
   async list(orgId: string, filters: ListTicketsQuery): Promise<TicketDto[]> {
     const rows = await repo.list(orgId, filters);
     return rows.map(toDto);

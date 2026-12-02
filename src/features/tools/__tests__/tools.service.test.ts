@@ -30,6 +30,7 @@ const call = (name: string, args: unknown) => ({
 
 describe('tools service', () => {
   let ctx: ToolContext;
+  let otherCustomer: string;
 
   async function seedOrg(slug: string) {
     const [org] = await db
@@ -73,6 +74,7 @@ describe('tools service', () => {
       conversationId: acme.conversation.id,
       customerId: acme.alex.id,
     };
+    otherCustomer = acme.sam.id;
     await db.insert(orders).values([
       order(acme.org.id, acme.alex.id, 'ORD-1001', 24900),
       order(acme.org.id, acme.sam.id, 'ORD-2002', 5000),
@@ -95,6 +97,7 @@ describe('tools service', () => {
         'get_customer_details',
         'get_order_status',
         'create_support_ticket',
+        'get_ticket_status',
         'escalate_to_human',
       ]);
       const orderTool = specs.find((s) => s.function.name === 'get_order_status')!;
@@ -182,6 +185,48 @@ describe('tools service', () => {
       const result = await toolsService.execute(call('get_order_status', { orderNumber: 'ORD-1001' }), ctx);
       expect(result.output).toMatchObject({ ok: true, data: { total: '$249.00' } });
       expect(JSON.stringify(result.output)).not.toContain('999.00');
+    });
+  });
+
+  describe('get_ticket_status', () => {
+    it("finds the customer's ticket by its reference, in any common format", async () => {
+      const created = await toolsService.execute(
+        call('create_support_ticket', { subject: 'Cracked screen', description: 'The watch screen arrived cracked.' }),
+        ctx,
+      );
+      const reference = (created.output as { data: { ticketReference: string } }).data.ticketReference;
+
+      for (const asTyped of [reference, reference.toLowerCase(), reference.replace('TCK-', 'TCK ')]) {
+        const result = await toolsService.execute(call('get_ticket_status', { ticketReference: asTyped }), ctx);
+        expect(result.output).toMatchObject({
+          ok: true,
+          data: { tickets: [{ ticketReference: reference, status: 'open', subject: 'Cracked screen', kind: 'support ticket' }] },
+        });
+      }
+    });
+
+    it('lists the most recent tickets when no reference is given', async () => {
+      await toolsService.execute(call('escalate_to_human', { reason: 'Customer asked for a person' }), ctx);
+      const result = await toolsService.execute(call('get_ticket_status', {}), ctx);
+      expect(result.output).toMatchObject({
+        ok: true,
+        data: { tickets: [{ kind: 'escalation to a human agent', status: 'open' }] },
+      });
+    });
+
+    it("never shows another customer's ticket, and explains malformed references", async () => {
+      const [samTicket] = await db
+        .insert(tickets)
+        .values({ orgId: ctx.orgId, customerId: otherCustomer, kind: 'support', subject: 'Sam only', description: 'Private' })
+        .returning();
+      const samReference = `TCK-${samTicket!.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+
+      const result = await toolsService.execute(call('get_ticket_status', { ticketReference: samReference }), ctx);
+      expect(result.output).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+      expect(JSON.stringify(result.output)).not.toContain('Sam only');
+
+      const malformed = await toolsService.execute(call('get_ticket_status', { ticketReference: 'ticket 42' }), ctx);
+      expect(malformed.output).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     });
   });
 
