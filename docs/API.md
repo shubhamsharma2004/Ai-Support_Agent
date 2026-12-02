@@ -385,6 +385,11 @@ The full stored history, including tool calls and results, plus the memory summa
 ### `PATCH /api/v1/conversations/:conversationId`
 Body: `{ "status": "closed" }` or `{ "status": "open" }`.
 
+### `DELETE /api/v1/conversations/:conversationId`
+`204`. Deletes the conversation with its messages, memory summary and tool log. Tickets
+created from it are kept (their `conversationId` becomes `null`). `404` for an unknown id or
+another organization's conversation.
+
 ---
 
 ## Tickets
@@ -411,6 +416,9 @@ One ticket.
 ### `PATCH /api/v1/tickets/:ticketId`
 Body: `{ "status": "resolved" }`.
 
+### `DELETE /api/v1/tickets/:ticketId`
+`204`. Deletes the ticket; `404` for an unknown id or another organization's ticket.
+
 ---
 
 ## Tools and usage
@@ -427,6 +435,21 @@ The exact tool definitions sent to the LLM:
   }]
 }
 ```
+
+### `GET /api/v1/agent/system-prompt`
+The exact system prompt the LLM receives for this organization (with a placeholder
+customer), and its parts:
+```json
+{
+  "rulesVersion": "rules-v4",
+  "organizationPromptVersion": 1,
+  "platformPersona": "- Be warm, calm and professional. …",
+  "organizationPersona": "You are Gizmo, the support assistant for Acme Gadgets…",
+  "systemPrompt": "You are the customer support assistant for Acme Gadgets.\n\nRULES (always follow these…)…"
+}
+```
+The prompt is built in four layers: fixed rules, the platform persona (same for every
+organization), the organization's versioned persona, then the verified customer and today's date.
 
 ### `GET /api/v1/usage?from=2026-12-01&to=2026-12-31`
 Token usage of the org's LLM calls (default: last 30 days):

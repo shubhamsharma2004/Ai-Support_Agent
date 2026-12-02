@@ -47,6 +47,15 @@ describe('API documentation', () => {
     expect(chat.security).toEqual([{ TenantApiKey: [] }]);
   });
 
+  it('docs/API.md has a section for every endpoint', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const apiMd = await readFile(new URL('../../../docs/API.md', import.meta.url), 'utf8');
+    const undocumented = API_CATALOG.filter(
+      (e) => !apiMd.includes(`${e.method.toUpperCase()} ${e.path}`),
+    ).map((e) => `${e.method.toUpperCase()} ${e.path}`);
+    expect(undocumented).toEqual([]);
+  });
+
   it('every documented endpoint really exists (no "Route not found")', async () => {
     const org = await createOrg(app, 'Docs Check');
     for (const endpoint of API_CATALOG) {

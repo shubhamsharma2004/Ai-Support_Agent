@@ -83,8 +83,60 @@ npm run db:seed
 ```
 
 The API runs at **http://localhost:3000**; interactive API docs are at
-**http://localhost:3000/docs**. `ADMIN_API_KEY` is any random string of at least 24
-characters, e.g. from `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
+**http://localhost:3000/docs**. The database tables, relationships and pgvector setup are
+described in [docs/DATABASE.md](docs/DATABASE.md).
+
+## Environment configuration
+
+All settings are read from `.env` (copied from [`.env.example`](.env.example), which lists
+every variable without secrets) and validated at startup: the app refuses to start with a
+clear message if a required value is missing or malformed. Model names are never hardcoded.
+
+**Required**
+
+| Variable | Description |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string (with pgvector), e.g. `postgres://support:support@localhost:5432/support_agent` for Docker |
+| `REDIS_URL` | Redis connection string, e.g. `redis://localhost:6379` for Docker |
+| `ADMIN_API_KEY` | Secret for creating organizations (`x-admin-key` header). Any random string of 24+ characters, e.g. from `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` |
+| `LLM_BASE_URL` | Chat model endpoint, default Gemini: `https://generativelanguage.googleapis.com/v1beta/openai/` |
+| `LLM_API_KEY` | Gemini API key from Google AI Studio |
+| `LLM_MODEL` | Chat model ID from Google AI Studio, e.g. `gemini-flash-lite-latest` |
+| `EMBEDDING_BASE_URL` | Embedding endpoint (same Gemini URL by default) |
+| `EMBEDDING_MODEL` | Embedding model ID, e.g. `gemini-embedding-001` |
+
+**Optional**
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `FALLBACK_LLM_BASE_URL`, `FALLBACK_LLM_API_KEY`, `FALLBACK_LLM_MODEL` | empty | Second model used when the main one fails (e.g. Groq, or another Gemini model). Set all three or none |
+| `EMBEDDING_PROVIDER` | `gemini` | `gemini` or `ollama` (local `nomic-embed-text`) |
+| `EMBEDDING_API_KEY` | empty | Embedding key; empty reuses `LLM_API_KEY` |
+| `EMBEDDING_DIM` | `768` | Vector size; must match the `vector(768)` database column |
+| `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | `5`, `0.5` | Number of chunks retrieved and minimum similarity to count as relevant |
+| `MEMORY_WINDOW_MESSAGES`, `SUMMARY_TRIGGER_MESSAGES` | `12`, `24` | Conversation memory: recent messages sent as-is, and when older ones are summarized |
+| `CHAT_RATE_LIMIT_PER_CONVERSATION`, `CHAT_RATE_LIMIT_PER_ORG` | `10`, `120` | Chat messages allowed per minute |
+| `UPLOAD_DIR`, `MAX_UPLOAD_MB` | `./uploads`, `10` | Where uploaded files are stored, and the size limit |
+| `INGESTION_CONCURRENCY`, `EMBEDDING_BATCH_SIZE` | `2`, `32` | Worker parallelism and texts per embedding request |
+| `RUN_WORKER_IN_API` | `false` | `true` runs the document worker inside the API process (single-service hosting) |
+| `NODE_ENV`, `PORT`, `LOG_LEVEL` | `development`, `3000`, `info` | Standard app settings |
+
+## Running the project
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | API with automatic reload, at http://localhost:3000 |
+| `npm run dev:worker` | Document processing worker (run it next to the API) |
+| `npm run db:migrate` | Create or update the database tables |
+| `npm run db:seed` | Load demo organizations, customers, orders and sample documents (re-runnable; refuses to run in production) |
+| `npm test` | Unit and integration tests (no API keys or Docker needed) |
+| `npm run build` then `npm run start:prod` | Production: compile, apply pending migrations, start the API |
+| `npm run start:worker` | Production worker (or set `RUN_WORKER_IN_API=true` to run it inside the API) |
+| `docker build -t ai-support-agent .` | Production Docker image; run with `docker run --env-file .env -p 3000:3000 ai-support-agent` |
+
+**API documentation:** every endpoint with sample requests and responses is in
+[docs/API.md](docs/API.md); the same is available interactively at `/docs` (Swagger) and as a
+Postman collection in [docs/postman_collection.json](docs/postman_collection.json).
 
 ## Web console
 
@@ -131,5 +183,5 @@ web/                    Web console
 scripts/                Seed, retrieval evaluation, Postman generator
 sample-data/            Sample knowledge base documents
 test/                   Test helpers
-docs/                   Architecture, API reference, Postman collection
+docs/                   API reference, database schema, architecture, Postman collection
 ```
