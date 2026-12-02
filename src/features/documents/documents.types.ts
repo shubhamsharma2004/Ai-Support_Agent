@@ -21,6 +21,19 @@ export interface DocumentDto {
   updatedAt: Date;
 }
 
+export interface DocumentChunkDto {
+  id: string;
+  chunkIndex: number;
+  content: string;
+  tokenCount: number;
+}
+
+export interface DocumentFile {
+  filename: string;
+  mimeType: string;
+  data: Buffer;
+}
+
 export interface UploadedFile {
   originalName: string;
   buffer: Buffer;

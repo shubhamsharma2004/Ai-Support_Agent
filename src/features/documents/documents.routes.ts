@@ -22,6 +22,8 @@ documentsRouter.get(
   controller.list,
 );
 documentsRouter.get('/:documentId', validate({ params: documentParams }), controller.get);
+documentsRouter.get('/:documentId/chunks', validate({ params: documentParams }), controller.listChunks);
+documentsRouter.get('/:documentId/file', validate({ params: documentParams }), controller.getFile);
 documentsRouter.delete('/:documentId', validate({ params: documentParams }), controller.delete);
 documentsRouter.post(
   '/:documentId/reindex',

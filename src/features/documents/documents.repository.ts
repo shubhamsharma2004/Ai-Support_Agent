@@ -53,6 +53,20 @@ export const documentsRepository = {
     return row;
   },
 
+  /** The document's chunks in reading order (without the embedding vectors, which are large). */
+  async listChunks(orgId: string, documentId: string) {
+    return db
+      .select({
+        id: documentChunks.id,
+        chunkIndex: documentChunks.chunkIndex,
+        content: documentChunks.content,
+        tokenCount: documentChunks.tokenCount,
+      })
+      .from(documentChunks)
+      .where(and(eq(documentChunks.orgId, orgId), eq(documentChunks.documentId, documentId)))
+      .orderBy(asc(documentChunks.chunkIndex));
+  },
+
   /** Deletes the document; its chunks go with it (ON DELETE CASCADE). */
   async delete(orgId: string, documentId: string): Promise<DocumentRow | undefined> {
     const [row] = await db.delete(documents).where(scoped(orgId, documentId)).returning();

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOrg, type TestOrg } from '../../../../test/helpers/api.js';
+import { insertDocumentWithChunks } from '../../../../test/helpers/knowledge.js';
 import type { MemoryFileStorage } from '../../../../test/helpers/memory-storage.js';
 import { resetTestDb, type TestDb } from '../../../../test/helpers/test-db.js';
 
@@ -198,6 +199,74 @@ describe('documents API', () => {
       await upload(acme, 'Refunds take 5 days.', 'refunds.txt');
       await request(app).delete(`/api/v1/knowledge-bases/${kbId}`).set('x-api-key', acme.apiKey);
       expect(fileStorage.files.size).toBe(0);
+    });
+  });
+
+  describe('viewing documents', () => {
+    it('returns the original file with its type and filename', async () => {
+      const doc = await upload(acme, SAMPLE_PDF, 'Garantie Rückgabe.pdf');
+      const res = await request(app)
+        .get(`${docsUrl()}/${doc.body.id}/file`)
+        .set('x-api-key', acme.apiKey)
+        .buffer(true)
+        .parse((response, done) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (c: Buffer) => chunks.push(c));
+          response.on('end', () => done(null, Buffer.concat(chunks)));
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toBe('application/pdf');
+      expect(res.headers['content-disposition']).toContain("filename*=UTF-8''Garantie%20R%C3%BCckgabe.pdf");
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(Buffer.compare(res.body as Buffer, SAMPLE_PDF)).toBe(0);
+    });
+
+    it('serves text files as UTF-8 plain text', async () => {
+      const doc = await upload(acme, 'Café opens at 9.', 'hours.txt');
+      const res = await request(app).get(`${docsUrl()}/${doc.body.id}/file`).set('x-api-key', acme.apiKey);
+      expect(res.headers['content-type']).toBe('text/plain; charset=utf-8');
+      expect(res.text).toBe('Café opens at 9.');
+    });
+
+    it('lists the stored chunks in order', async () => {
+      const { document } = await insertDocumentWithChunks(db, {
+        orgId: acme.id,
+        knowledgeBaseId: kbId,
+        filename: 'policy.txt',
+        chunks: ['First part.', 'Second part.', 'Third part.'],
+      });
+      const res = await request(app).get(`${docsUrl()}/${document.id}/chunks`).set('x-api-key', acme.apiKey);
+      expect(res.status).toBe(200);
+      expect(res.body.items.map((c: { chunkIndex: number; content: string }) => [c.chunkIndex, c.content])).toEqual([
+        [0, 'First part.'],
+        [1, 'Second part.'],
+        [2, 'Third part.'],
+      ]);
+      expect(res.body.items[0]).not.toHaveProperty('embedding');
+    });
+
+    it('explains when the original file is no longer stored', async () => {
+      // The helper creates the row and chunks but no stored file (like a lost temporary disk).
+      const { document } = await insertDocumentWithChunks(db, {
+        orgId: acme.id,
+        knowledgeBaseId: kbId,
+        filename: 'old.txt',
+        chunks: ['text'],
+      });
+      const res = await request(app).get(`${docsUrl()}/${document.id}/file`).set('x-api-key', acme.apiKey);
+      expect(res.status).toBe(404);
+      expect(res.body.error.message).toMatch(/no longer stored/);
+    });
+
+    it("doesn't let another org view the file or chunks", async () => {
+      const doc = await upload(acme, 'Acme internal pricing.', 'pricing.txt');
+      for (const suffix of ['file', 'chunks']) {
+        const res = await request(app)
+          .get(`${docsUrl()}/${doc.body.id}/${suffix}`)
+          .set('x-api-key', evergreen.apiKey);
+        expect(res.status).toBe(404);
+      }
     });
   });
 

@@ -16,7 +16,9 @@ import { detectFileType } from './documents.upload.js';
 import { documentsRepository as repo } from './documents.repository.js';
 import type {
   ChunkToStore,
+  DocumentChunkDto,
   DocumentDto,
+  DocumentFile,
   DocumentForIngestion,
   DocumentRow,
   DocumentStatus,
@@ -120,6 +122,23 @@ export const documentsService = {
 
   async get(orgId: string, kbId: string, documentId: string): Promise<DocumentDto> {
     return toDto(await getOwnedDocument(orgId, kbId, documentId));
+  },
+
+  /** The extracted text as the agent sees it: the stored chunks, in order. */
+  async listChunks(orgId: string, kbId: string, documentId: string): Promise<DocumentChunkDto[]> {
+    await getOwnedDocument(orgId, kbId, documentId);
+    return repo.listChunks(orgId, documentId);
+  },
+
+  /** The originally uploaded file. */
+  async getFile(orgId: string, kbId: string, documentId: string): Promise<DocumentFile> {
+    const row = await getOwnedDocument(orgId, kbId, documentId);
+    try {
+      return { filename: row.filename, mimeType: row.mimeType, data: await fileStorage.read(row.storagePath) };
+    } catch {
+      // The row (and its chunks) can outlive the file, e.g. on hosting with a temporary disk.
+      throw new NotFoundError('The original file is no longer stored; upload it again to view it');
+    }
   },
 
   async delete(orgId: string, kbId: string, documentId: string): Promise<void> {

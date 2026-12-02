@@ -30,6 +30,26 @@ export const documentsController = {
     res.json(await documentsService.get(orgId, kbId, documentId));
   },
 
+  async listChunks(req: Request, res: Response) {
+    const { orgId } = requireTenant(req);
+    const { kbId, documentId } = req.params as DocumentParams;
+    res.json({ items: await documentsService.listChunks(orgId, kbId, documentId) });
+  },
+
+  async getFile(req: Request, res: Response) {
+    const { orgId } = requireTenant(req);
+    const { kbId, documentId } = req.params as DocumentParams;
+    const file = await documentsService.getFile(orgId, kbId, documentId);
+    res.set({
+      // Only the two types we accept at upload are ever stored, so the type is trusted.
+      'Content-Type': file.mimeType === 'text/plain' ? 'text/plain; charset=utf-8' : file.mimeType,
+      // RFC 6266/5987: an ASCII fallback plus the exact UTF-8 filename.
+      'Content-Disposition': `inline; filename="${file.filename.replace(/[^\x20-\x7e]|"/g, '_')}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+      'Cache-Control': 'private, no-store',
+    });
+    res.send(file.data);
+  },
+
   async delete(req: Request, res: Response) {
     const { orgId } = requireTenant(req);
     const { kbId, documentId } = req.params as DocumentParams;

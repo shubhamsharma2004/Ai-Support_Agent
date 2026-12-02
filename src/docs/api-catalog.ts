@@ -98,6 +98,8 @@ export const API_CATALOG: Endpoint[] = [
   },
   { method: 'get', path: '/api/v1/knowledge-bases/:kbId/documents', tag: 'Documents', auth: 'tenant', summary: 'List documents', params: documentsKbParams, query: listDocumentsQuery, responses: { 200: 'Documents', 404: 'Knowledge base not found', ...common } },
   { method: 'get', path: '/api/v1/knowledge-bases/:kbId/documents/:documentId', tag: 'Documents', auth: 'tenant', summary: 'Get a document and its processing status', params: documentParams, responses: { 200: 'Document', 404: 'Not found', ...common } },
+  { method: 'get', path: '/api/v1/knowledge-bases/:kbId/documents/:documentId/chunks', tag: 'Documents', auth: 'tenant', summary: 'The extracted text as stored chunks, in order (what the agent searches)', params: documentParams, responses: { 200: '{ items: [{ id, chunkIndex, content, tokenCount }] }', 404: 'Not found', ...common } },
+  { method: 'get', path: '/api/v1/knowledge-bases/:kbId/documents/:documentId/file', tag: 'Documents', auth: 'tenant', summary: 'Download the original uploaded file', params: documentParams, responses: { 200: 'The file (application/pdf or text/plain)', 404: 'Not found, or the file is no longer stored', ...common } },
   { method: 'delete', path: '/api/v1/knowledge-bases/:kbId/documents/:documentId', tag: 'Documents', auth: 'tenant', summary: 'Delete a document, its chunks and its file', params: documentParams, responses: { 204: 'Deleted', 404: 'Not found', ...common } },
   { method: 'post', path: '/api/v1/knowledge-bases/:kbId/documents/:documentId/reindex', tag: 'Documents', auth: 'tenant', summary: 'Process a document again', params: documentParams, responses: { 202: 'Queued again', 404: 'Not found', 503: 'Processing queue unavailable', ...common } },
 

@@ -562,6 +562,60 @@
           }
         },
         {
+          "name": "The extracted text as stored chunks, in order (what the agent searches)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "x-api-key",
+                "value": "{{apiKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/knowledge-bases/{{kbId}}/documents/{{documentId}}/chunks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "knowledge-bases",
+                "{{kbId}}",
+                "documents",
+                "{{documentId}}",
+                "chunks"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Download the original uploaded file",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "x-api-key",
+                "value": "{{apiKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/knowledge-bases/{{kbId}}/documents/{{documentId}}/file",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "knowledge-bases",
+                "{{kbId}}",
+                "documents",
+                "{{documentId}}",
+                "file"
+              ]
+            }
+          }
+        },
+        {
           "name": "Delete a document, its chunks and its file",
           "request": {
             "method": "DELETE",
