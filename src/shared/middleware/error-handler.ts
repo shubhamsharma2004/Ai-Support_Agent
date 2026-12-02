@@ -70,7 +70,8 @@ function isHttpLikeError(err: unknown): err is HttpLikeError {
   );
 }
 
-function toAppError(err: unknown): AppError {
+/** Maps any thrown value to the AppError that would be sent to the client. */
+export function toAppError(err: unknown): AppError {
   if (err instanceof AppError) return err;
 
   if (err instanceof ZodError) {

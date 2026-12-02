@@ -4,6 +4,7 @@ import type { ChatMessage, LlmClient } from '../../shared/llm/chat.js';
 import { getLlmClient } from '../../shared/llm/providers.js';
 import { logger } from '../../shared/logger/logger.js';
 import { agentService, type Agent } from '../agent/agent.service.js';
+import type { AgentEvent } from '../agent/agent.types.js';
 import { customersService } from '../customers/customers.service.js';
 import { organizationsService } from '../organizations/organizations.service.js';
 import { summarizeMessages, toChatMessages, windowStart } from './conversations.memory.js';
@@ -149,21 +150,28 @@ export function createConversationsService(deps: ConversationsDeps) {
       return toConversationDto(row);
     },
 
+    /** Throws 404/409 unless the conversation exists in this org and accepts messages. */
+    async assertCanChat(orgId: string, conversationId: string): Promise<ConversationRow> {
+      const conversation = await getOwned(orgId, conversationId);
+      if (conversation.status === 'closed') {
+        throw new ConflictError('This conversation is closed; start a new one');
+      }
+      return conversation;
+    },
+
     /**
      * One chat turn: load memory -> run the agent -> store the whole turn atomically.
      * Nothing is stored if the agent fails (e.g. every LLM provider is down), so the
-     * client can simply retry the same message.
+     * client can simply retry the same message. `onEvent` receives streaming progress.
      */
     async sendMessage(
       orgId: string,
       conversationId: string,
       message: string,
       knowledgeBaseIds?: string[],
+      onEvent?: (event: AgentEvent) => void,
     ): Promise<ChatReplyDto> {
-      const conversation = await getOwned(orgId, conversationId);
-      if (conversation.status === 'closed') {
-        throw new ConflictError('This conversation is closed; start a new one');
-      }
+      const conversation = await this.assertCanChat(orgId, conversationId);
 
       const [organization, prompt, customer, memory] = await Promise.all([
         organizationsService.getById(orgId),
@@ -172,17 +180,20 @@ export function createConversationsService(deps: ConversationsDeps) {
         loadMemory(orgId, conversationId),
       ]);
 
-      const result = await deps.agent.run({
-        orgId,
-        orgName: organization.name,
-        conversationId,
-        customer: { id: customer.id, name: customer.name, email: customer.email },
-        systemPrompt: { content: prompt.content, version: prompt.version },
-        summary: memory.summary,
-        history: memory.history,
-        userMessage: message,
-        knowledgeBaseIds,
-      });
+      const result = await deps.agent.run(
+        {
+          orgId,
+          orgName: organization.name,
+          conversationId,
+          customer: { id: customer.id, name: customer.name, email: customer.email },
+          systemPrompt: { content: prompt.content, version: prompt.version },
+          summary: memory.summary,
+          history: memory.history,
+          userMessage: message,
+          knowledgeBaseIds,
+        },
+        onEvent ? { onEvent } : {},
+      );
 
       const { messages: saved, conversation: updated } = await repo.saveTurn({
         orgId,

@@ -35,6 +35,16 @@ export interface AgentStep {
   promptVersion?: number;
 }
 
+/** Progress events for streaming clients (Server-Sent Events). */
+export type AgentEvent =
+  | { type: 'tool_call'; name: string }
+  | { type: 'tool_result'; name: string; ok: boolean }
+  | { type: 'delta'; text: string };
+
+export interface AgentRunOptions {
+  onEvent?: (event: AgentEvent) => void;
+}
+
 export interface ToolUse {
   name: string;
   ok: boolean;

@@ -229,6 +229,102 @@ describe('conversations and chat API', () => {
     expect((await request(app).get('/api/v1/conversations').set(as(evergreen))).body.items).toEqual([]);
   });
 
+  describe('streaming (Server-Sent Events)', () => {
+    /** Parses an SSE body into [event, data] pairs. */
+    const parseEvents = (body: string) =>
+      body
+        .trim()
+        .split('\n\n')
+        .map((block) => {
+          const [eventLine, dataLine] = block.split('\n');
+          return [eventLine!.replace('event: ', ''), JSON.parse(dataLine!.replace('data: ', ''))] as const;
+        });
+    const stream = (conversationId: string, message: string) =>
+      request(app)
+        .post(`/api/v1/conversations/${conversationId}/messages/stream`)
+        .set(as(acme))
+        .send({ message })
+        .buffer(true)
+        .parse((res, done) => {
+          let text = '';
+          res.on('data', (chunk: Buffer) => (text += chunk.toString()));
+          res.on('end', () => done(null, text));
+        });
+
+    it('streams tool progress, text pieces and the final reply', async () => {
+      const scripted = new ScriptedLlm([
+        toolCallStep('search_knowledge_base', { query: 'refunds accepted within days of delivery' }),
+      ]);
+      // First call from the script; the answer is streamed in two pieces.
+      llmHolder.current = {
+        complete: (req) => scripted.complete(req),
+        stream: async (req, onText) => {
+          if (scripted.remaining > 0) return scripted.complete(req);
+          onText('You have 30 days ');
+          onText('to ask for a refund.');
+          return {
+            content: 'You have 30 days to ask for a refund.',
+            toolCalls: [],
+            usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+            model: 'stream-model',
+            provider: 'primary',
+            finishReason: 'stop',
+          };
+        },
+      };
+      const conversationId = await startConversation();
+
+      const res = await stream(conversationId, 'How long do refunds take?');
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toMatch(/text\/event-stream/);
+      const events = parseEvents(res.body as string);
+      expect(events.map(([event]) => event)).toEqual(['tool_call', 'tool_result', 'delta', 'delta', 'done']);
+      expect(events[0]![1]).toEqual({ name: 'search_knowledge_base' });
+      expect(events[1]![1]).toEqual({ name: 'search_knowledge_base', ok: true });
+      expect(events[4]![1]).toMatchObject({
+        reply: 'You have 30 days to ask for a refund.',
+        citations: [expect.objectContaining({ documentName: 'refund-policy.txt' })],
+      });
+
+      // The streamed turn is stored like any other.
+      const stored = await request(app).get(`/api/v1/conversations/${conversationId}`).set(as(acme));
+      expect(stored.body.messages).toHaveLength(4);
+    });
+
+    it('sends the reply as one piece when the LLM client cannot stream', async () => {
+      llmHolder.current = new ScriptedLlm([replyStep('Hello Alex!')]);
+      const conversationId = await startConversation();
+
+      const events = parseEvents((await stream(conversationId, 'Hi')).body as string);
+      expect(events).toEqual([
+        ['delta', { text: 'Hello Alex!' }],
+        ['done', expect.objectContaining({ reply: 'Hello Alex!' })],
+      ]);
+    });
+
+    it('reports a failure as an error event once the stream has started', async () => {
+      llmHolder.current = {
+        complete: () => Promise.reject(new UpstreamError('The AI model is temporarily unavailable')),
+      };
+      const conversationId = await startConversation();
+
+      const events = parseEvents((await stream(conversationId, 'Hi')).body as string);
+      expect(events).toEqual([
+        ['error', { code: 'UPSTREAM_ERROR', message: 'The AI model is temporarily unavailable' }],
+      ]);
+    });
+
+    it('answers with a normal JSON 404 before streaming for an unknown conversation', async () => {
+      const res = await request(app)
+        .post('/api/v1/conversations/6f1c1b2e-6a1e-4c55-9d43-2a3c8d6f0b11/messages/stream')
+        .set(as(acme))
+        .send({ message: 'Hi' });
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+    });
+  });
+
   describe('memory summarization', () => {
     it('folds older messages into a summary once the history passes the trigger', async () => {
       const { createConversationsService } = await import('../conversations.service.js');

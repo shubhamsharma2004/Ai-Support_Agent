@@ -30,6 +30,12 @@ export function createConversationsRouter(chatRateLimiters: RequestHandler[]) {
     ...chatRateLimiters,
     controller.sendMessage,
   );
+  router.post(
+    '/:conversationId/messages/stream',
+    validate({ params: conversationParams, body: sendMessageBody }),
+    ...chatRateLimiters,
+    controller.streamMessage,
+  );
 
   return router;
 }

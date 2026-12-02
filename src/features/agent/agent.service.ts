@@ -5,7 +5,13 @@ import { getLlmClient } from '../../shared/llm/providers.js';
 import { toolsService, type ToolsService } from '../tools/tools.service.js';
 import { detectPromptInjection, finalizeReply } from './agent.guardrails.js';
 import { buildSummaryMessage, buildSystemPrompt, INJECTION_REMINDER } from './agent.prompts.js';
-import type { AgentInput, AgentResult, AgentStep, ToolUse } from './agent.types.js';
+import type {
+  AgentInput,
+  AgentResult,
+  AgentRunOptions,
+  AgentStep,
+  ToolUse,
+} from './agent.types.js';
 
 export const MAX_ITERATIONS = 5;
 
@@ -33,8 +39,9 @@ export function createAgent(deps: AgentDeps) {
      * made with tool_choice "none", which forces a text answer, so the loop always ends
      * with a reply.
      */
-    async run(input: AgentInput): Promise<AgentResult> {
+    async run(input: AgentInput, options: AgentRunOptions = {}): Promise<AgentResult> {
       const llm = deps.getLlm();
+      const { onEvent } = options;
       const flags: string[] = [];
       const suspicious = detectPromptInjection(input.userMessage);
       if (suspicious) {
@@ -71,16 +78,27 @@ export function createAgent(deps: AgentDeps) {
 
       for (let iteration = 1; iteration <= maxIterations; iteration++) {
         const lastChance = iteration === maxIterations;
-        const response = await llm.complete({
+        const request = {
           messages,
           tools: deps.tools.specs(),
-          toolChoice: lastChance ? 'none' : 'auto',
-        });
+          toolChoice: lastChance ? ('none' as const) : ('auto' as const),
+        };
+        // With a listener and a streaming-capable client, text is forwarded as it arrives.
+        let streamed = false;
+        const response =
+          onEvent && llm.stream
+            ? await llm.stream(request, (text) => {
+                streamed = true;
+                onEvent({ type: 'delta', text });
+              })
+            : await llm.complete(request);
         usage = addUsage(usage, response.usage);
 
         // No tool calls (or no more turns allowed): this is the answer.
         if (response.toolCalls.length === 0 || lastChance) {
           const reply = finalizeReply(response.content);
+          // e.g. a non-streaming client, or the fallback reply: still deliver the text.
+          if (onEvent && !streamed) onEvent({ type: 'delta', text: reply });
           const used = [...citations.values()];
           steps.push({
             role: 'assistant',
@@ -125,7 +143,9 @@ export function createAgent(deps: AgentDeps) {
 
         // Sequential on purpose: side effects (tickets) happen in the order the model chose.
         for (const call of toolCalls) {
+          onEvent?.({ type: 'tool_call', name: call.name });
           const execution = await deps.tools.execute(call, toolContext);
+          onEvent?.({ type: 'tool_result', name: call.name, ok: execution.ok });
           toolsUsed.push({ name: call.name, ok: execution.ok, deduplicated: execution.deduplicated });
           for (const citation of execution.citations) citations.set(citation.chunkId, citation);
           escalated ||= execution.escalated;
