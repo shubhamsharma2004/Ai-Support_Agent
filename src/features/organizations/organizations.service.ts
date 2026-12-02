@@ -16,6 +16,23 @@ import { organizationsRepository as repo } from './organizations.repository.js';
 const API_KEY_PREFIX = 'sa_';
 
 /**
+ * Every API request authenticates its key, and that lookup is a database round trip
+ * (hundreds of ms when the database is far away). Successful lookups are cached in memory
+ * for a short time. Keyed by the key's hash, so raw keys are never held in memory.
+ * Failed lookups are not cached, so a newly created key works immediately.
+ * Trade-off: after an organization is deleted or re-created (e.g. re-seeding the demo data),
+ * its key can resolve to the old id for up to TENANT_CACHE_TTL_MS.
+ */
+const TENANT_CACHE_TTL_MS = 30_000;
+const TENANT_CACHE_MAX_ENTRIES = 1_000;
+const tenantCache = new Map<string, { tenant: TenantContext; expiresAt: number }>();
+
+/** For tests: forget all cached key lookups. */
+export function clearTenantCache(): void {
+  tenantCache.clear();
+}
+
+/**
  * The org-specific part of the system prompt (persona, tone). Non-negotiable rules
  * (answer only from sources, prompt-injection defence) are added by the agent feature,
  * so a tenant can change its persona but can't switch those rules off.
@@ -110,8 +127,19 @@ export const organizationsService = {
 
   /** Used by the tenant middleware. Keys are compared by hash, never stored in plain text. */
   async authenticate(apiKey: string): Promise<TenantContext | null> {
-    const row = await repo.findByApiKeyHash(hashApiKey(apiKey));
-    return row ? { orgId: row.id, orgSlug: row.slug } : null;
+    const keyHash = hashApiKey(apiKey);
+    const cached = tenantCache.get(keyHash);
+    if (cached && cached.expiresAt > Date.now()) return cached.tenant;
+
+    const row = await repo.findByApiKeyHash(keyHash);
+    if (!row) return null;
+    const tenant = { orgId: row.id, orgSlug: row.slug };
+    if (tenantCache.size >= TENANT_CACHE_MAX_ENTRIES) {
+      // Maps iterate in insertion order: drop the oldest entry.
+      tenantCache.delete(tenantCache.keys().next().value!);
+    }
+    tenantCache.set(keyHash, { tenant, expiresAt: Date.now() + TENANT_CACHE_TTL_MS });
+    return tenant;
   },
 
   async getActivePrompt(orgId: string): Promise<PromptVersionDto> {

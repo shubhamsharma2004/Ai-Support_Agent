@@ -152,6 +152,27 @@ describe('current organization API', () => {
   });
 });
 
+describe('API key lookup cache', () => {
+  beforeEach(() => resetTestDb(db));
+
+  it('authenticates repeated requests without querying the database each time', async () => {
+    const { organizationsService, clearTenantCache } = await import('../organizations.service.js');
+    const { organizationsRepository } = await import('../organizations.repository.js');
+    clearTenantCache();
+    const org = await createOrg(app, 'Cache Test');
+    const lookup = vi.spyOn(organizationsRepository, 'findByApiKeyHash');
+
+    expect(await organizationsService.authenticate(org.apiKey)).toMatchObject({ orgId: org.id });
+    expect(await organizationsService.authenticate(org.apiKey)).toMatchObject({ orgId: org.id });
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    // Unknown keys are never cached: each attempt is checked against the database.
+    expect(await organizationsService.authenticate('sa_unknown')).toBeNull();
+    expect(await organizationsService.authenticate('sa_unknown')).toBeNull();
+    expect(lookup).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('slugify', () => {
   it('builds URL-safe slugs from names', () => {
     expect(slugify('Acme Gadgets, Inc.')).toBe('acme-gadgets-inc');
