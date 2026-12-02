@@ -1,5 +1,10 @@
 import type { Citation } from '../../shared/db/schema.js';
-import type { ChatMessage, LlmClient, LlmUsage } from '../../shared/llm/chat.js';
+import {
+  toApiToolCall,
+  type ChatMessage,
+  type LlmClient,
+  type LlmUsage,
+} from '../../shared/llm/chat.js';
 import { logger } from '../../shared/logger/logger.js';
 import { getLlmClient } from '../../shared/llm/providers.js';
 import { toolsService, type ToolsService } from '../tools/tools.service.js';
@@ -20,6 +25,17 @@ const addUsage = (a: LlmUsage, b: LlmUsage): LlmUsage => ({
   completionTokens: a.completionTokens + b.completionTokens,
   totalTokens: a.totalTokens + b.totalTokens,
 });
+
+/**
+ * Search returns every chunk above the threshold, but an answer usually uses only some of
+ * them. The prompt asks the model to name its sources, so the citations are narrowed to
+ * the documents the reply names. If it names none, all retrieved sources are kept.
+ */
+export function citedInReply(reply: string, citations: Citation[]): Citation[] {
+  const text = reply.toLowerCase();
+  const named = citations.filter((c) => text.includes(c.documentName.toLowerCase()));
+  return named.length > 0 ? named : citations;
+}
 
 export interface AgentDeps {
   /** A getter, so the LLM client is only created when the agent first runs. */
@@ -99,7 +115,7 @@ export function createAgent(deps: AgentDeps) {
           const reply = finalizeReply(response.content);
           // e.g. a non-streaming client, or the fallback reply: still deliver the text.
           if (onEvent && !streamed) onEvent({ type: 'delta', text: reply });
-          const used = [...citations.values()];
+          const used = citedInReply(reply, [...citations.values()]);
           steps.push({
             role: 'assistant',
             content: reply,
@@ -126,11 +142,7 @@ export function createAgent(deps: AgentDeps) {
         messages.push({
           role: 'assistant',
           content: response.content,
-          tool_calls: toolCalls.map((call) => ({
-            id: call.id,
-            type: 'function' as const,
-            function: { name: call.name, arguments: call.arguments },
-          })),
+          tool_calls: toolCalls.map(toApiToolCall),
         });
         steps.push({
           role: 'assistant',

@@ -4,7 +4,7 @@ import type { ToolSpec } from '../../../shared/llm/chat.js';
 import type { ToolsService } from '../../tools/tools.service.js';
 import type { ToolExecution } from '../../tools/tools.types.js';
 import { FALLBACK_REPLY } from '../agent.prompts.js';
-import { createAgent } from '../agent.service.js';
+import { citedInReply, createAgent } from '../agent.service.js';
 import type { AgentInput } from '../agent.types.js';
 
 const SPECS: ToolSpec[] = ['search_knowledge_base', 'get_order_status', 'escalate_to_human'].map(
@@ -79,6 +79,12 @@ describe('agent loop', () => {
     const second = llm.requests[1]!.messages;
     expect(second.at(-2)).toMatchObject({ role: 'assistant', tool_calls: [{ id: 'call_a' }] });
     expect(second.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'call_a' });
+  });
+
+  it('cites only the documents the reply names, or all retrieved ones if it names none', () => {
+    const faq = { ...citation, documentName: 'faq.txt', chunkId: 'chunk-2' };
+    expect(citedInReply('30 days (source: refund-policy.txt).', [citation, faq])).toEqual([citation]);
+    expect(citedInReply('You have 30 days.', [citation, faq])).toEqual([citation, faq]);
   });
 
   it('builds the context: rules + persona, summary, history, then the user message', async () => {
