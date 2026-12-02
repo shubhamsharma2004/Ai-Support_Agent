@@ -1,5 +1,8 @@
 import { isUniqueViolation } from '../../shared/db/errors.js';
 import { ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { logger } from '../../shared/logger/logger.js';
+import { fileStorage } from '../../shared/storage/file-storage.js';
+import { knowledgeBaseStoragePrefix } from '../../shared/storage/storage-keys.js';
 import type {
   CreateKnowledgeBaseInput,
   UpdateKnowledgeBaseInput,
@@ -63,9 +66,16 @@ export const knowledgeBasesService = {
     }
   },
 
-  /** Deleting a knowledge base cascades to its documents and chunks in the database. */
+  /**
+   * Deleting a knowledge base cascades to its documents and chunks in the database; the
+   * uploaded files are removed afterwards. Queued jobs for those documents find nothing
+   * to process and stop.
+   */
   async delete(orgId: string, kbId: string): Promise<void> {
     const deleted = await repo.delete(orgId, kbId);
     if (!deleted) throw notFound();
+    await fileStorage
+      .deletePrefix(knowledgeBaseStoragePrefix(orgId, kbId))
+      .catch((err: unknown) => logger.warn({ err, kbId }, 'could not delete knowledge base files'));
   },
 };

@@ -7,6 +7,10 @@ vi.mock('../../../shared/db/client.js', async () => {
   const { createTestDb } = await import('../../../../test/helpers/test-db.js');
   return createTestDb();
 });
+vi.mock('../../../shared/storage/file-storage.js', async () => {
+  const { MemoryFileStorage } = await import('../../../../test/helpers/memory-storage.js');
+  return { fileStorage: new MemoryFileStorage() };
+});
 
 const { createApp } = await import('../../../app.js');
 const { db } = (await import('../../../shared/db/client.js')) as unknown as { db: TestDb };

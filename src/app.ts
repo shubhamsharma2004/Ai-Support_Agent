@@ -1,6 +1,7 @@
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
+import { documentsRouter } from './features/documents/documents.routes.js';
 import { healthRouter } from './features/health/health.routes.js';
 import { knowledgeBasesRouter } from './features/knowledge-bases/knowledge-bases.routes.js';
 import {
@@ -43,6 +44,9 @@ export function createApp(): Express {
 
   app.use('/api/v1/admin/organizations', requireAdmin, organizationsAdminRouter);
   app.use('/api/v1/organization', tenant, currentOrganizationRouter);
+  // Mounted before the knowledge-bases router so a documents request resolves the
+  // tenant once and isn't first offered to the (non-matching) KB routes.
+  app.use('/api/v1/knowledge-bases/:kbId/documents', tenant, documentsRouter);
   app.use('/api/v1/knowledge-bases', tenant, knowledgeBasesRouter);
 
   app.use(notFoundHandler);

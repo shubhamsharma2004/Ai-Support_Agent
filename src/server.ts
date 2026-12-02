@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { closeDb } from './shared/db/client.js';
 import { logger } from './shared/logger/logger.js';
+import { closeIngestionQueue } from './shared/queue/ingestion-queue.js';
 import { closeRedis } from './shared/redis/redis.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -31,7 +32,7 @@ async function shutdown(signal: string) {
   }, SHUTDOWN_TIMEOUT_MS).unref();
 
   server.close(async () => {
-    await Promise.allSettled([closeDb(), closeRedis()]);
+    await Promise.allSettled([closeDb(), closeRedis(), closeIngestionQueue()]);
     logger.info('shutdown complete');
     process.exit(0);
   });

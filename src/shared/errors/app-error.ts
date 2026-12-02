@@ -58,6 +58,12 @@ export class PayloadTooLargeError extends AppError {
   }
 }
 
+export class UnsupportedMediaTypeError extends AppError {
+  constructor(message = 'Unsupported file type') {
+    super(message, 415, 'UNSUPPORTED_MEDIA_TYPE');
+  }
+}
+
 export class RateLimitError extends AppError {
   constructor(message = 'Too many requests, please slow down') {
     super(message, 429, 'RATE_LIMITED');
