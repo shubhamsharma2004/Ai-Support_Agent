@@ -96,6 +96,7 @@ SHA-256 hash is stored. The seed script creates two organizations with fixed dem
 | `GET` | `/api/v1/knowledge-bases/:kbId/documents/:documentId` | tenant | One document, including its processing status |
 | `DELETE` | `/api/v1/knowledge-bases/:kbId/documents/:documentId` | tenant | Delete the document, its chunks and its file |
 | `POST` | `/api/v1/knowledge-bases/:kbId/documents/:documentId/reindex` | tenant | Process the document again (e.g. after a failure) |
+| `POST` | `/api/v1/retrieval/search` | tenant | Semantic search over the org's knowledge bases, with scores (for testing and tuning) |
 
 Uploads are limited to `.pdf` and `.txt` files of up to `MAX_UPLOAD_MB` (10 MB by default).
 The file's bytes are checked, not just its name. Uploading the same file twice to one

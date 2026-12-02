@@ -8,7 +8,7 @@ I update this file at the end of every phase.
 | 1. Project setup, infra, shared layer, health | Done |
 | 2. DB schema, migrations, seed, organizations, knowledge bases | Done |
 | 3. Documents + ingestion worker | Done |
-| 4. LLM client + retrieval | Pending |
+| 4. LLM client + retrieval | Done |
 | 5. Tools + agent loop | Pending |
 | 6. Conversations, memory, rate limiting, usage | Pending |
 | 7. Tests, docs, bonus | Pending |
@@ -350,6 +350,72 @@ If the provider sends `Retry-After`, that wait is used instead.
 Object storage (S3) behind the same `FileStorage` interface, virus scanning of uploads,
 OCR for scanned PDFs, streaming uploads instead of in-memory for large files, a
 dead-letter view of failed jobs, and job progress reporting for very large documents.
+
+---
+
+## 4. LLM client and retrieval (Phase 4)
+
+### How RAG works here, step by step
+
+RAG (retrieval-augmented generation) means: before the LLM answers, find the relevant
+passages in the company's own documents and give them to the LLM as its source material.
+
+1. **Ingestion (Phase 3, done once per document):** text -> chunks -> one embedding vector
+   per chunk -> stored in `document_chunks` with an HNSW index.
+2. **Embed the question.** The customer's question becomes a vector with the *same*
+   embedding model. Identical questions are served from a Redis cache.
+3. **Nearest-neighbour search in Postgres.** pgvector's `<=>` operator gives the cosine
+   distance between the question vector and every chunk vector; the HNSW index finds the
+   closest ones without scanning every row. The SQL `WHERE` always contains
+   `org_id = <caller's org>` (and optionally `knowledge_base_id IN (...)`).
+4. **Similarity threshold.** Score = 1 - cosine distance. Chunks below
+   `RETRIEVAL_MIN_SCORE` are dropped; at most `RETRIEVAL_TOP_K` are kept.
+5. **Nothing above the threshold -> `found: false`.** The agent is told plainly that the
+   knowledge base has no answer, so it says "I don't know" instead of improvising.
+6. **Citations.** Each chunk comes back with its document name, chunk id and score, so the
+   final answer can say which documents it is based on.
+7. **Generation (Phase 5).** The chunks go into the LLM's context, marked as data, and the
+   system prompt says to answer only from them.
+
+### Why these choices
+
+- **Cosine similarity** compares the *direction* of two vectors, which is what carries
+  meaning in text embeddings; vector length mostly reflects text length.
+- **Threshold, not just top-k.** Top-k alone *always* returns k chunks, even for a question
+  the documents don't cover, and the LLM will then try to use them. The threshold is the
+  main protection against confident made-up answers. The right value depends on the
+  embedding model, so it is configurable; `POST /api/v1/retrieval/search` shows raw scores
+  for tuning.
+- **Tenant filter inside the SQL.** Filtering after the search would be both a leak risk and a
+  correctness bug (the top 5 might all belong to other tenants). The test suite proves an
+  org gets nothing back even when it asks for another org's knowledge base ids.
+- **Query embedding cache.** Customers ask the same things repeatedly. Cached vectors save
+  latency and free-tier quota. The key includes the model name and dimensions, so changing
+  models can't serve stale vectors. If Redis is down, the cache is skipped (fails open).
+
+### The LLM client: retry, then fallback
+
+- One `LlmClient` interface (`complete(request) -> { content, toolCalls, usage, provider }`).
+  The agent only knows this interface; tests use a scripted fake.
+- **Retry** temporary errors (429, 5xx, timeouts, network) on the same provider: 2 retries
+  with exponential backoff and jitter, honouring `Retry-After`.
+- **Fallback:** if the primary (Gemini) still fails, the same request goes to the fallback
+  (Groq). I fall back on *any* primary failure, including 401/404. A revoked key or a
+  retired model on the primary is exactly when a second provider keeps support working.
+- **Safe errors:** if every provider fails the API returns `502 UPSTREAM_ERROR` with a
+  generic message; the provider's response body never reaches the client.
+- Both providers are called through the official `openai` SDK with a different `baseURL`,
+  because Gemini and Groq both offer OpenAI-compatible endpoints. Model names only ever come
+  from env.
+- Temperature 0.2: support answers should be consistent and factual, not creative.
+
+### Known limitation: filtered HNSW search
+
+With a `WHERE org_id = ...` filter, Postgres may use the HNSW index and then filter, which
+can return fewer than k rows when one tenant owns only a small share of all chunks. For
+this project's data size the planner uses the btree index on `(org_id, knowledge_base_id)`
+and an exact sort, which is correct. At scale I would enable pgvector's iterative index
+scans (`hnsw.iterative_scan`) or partition chunks by tenant.
 
 ---
 
