@@ -9,6 +9,11 @@ export function createDocsRouter() {
   router.get('/openapi.json', (_req, res) => {
     res.json(document);
   });
-  router.use('/', swaggerUi.serve, swaggerUi.setup(document, { customSiteTitle: 'Support Agent API' }));
+  router.use(
+    '/',
+    swaggerUi.serve,
+    // Same favicon as the web console (served from web/), so both tabs are recognisable.
+    swaggerUi.setup(document, { customSiteTitle: 'Support Agent API', customfavIcon: '/favicon.svg' }),
+  );
   return router;
 }

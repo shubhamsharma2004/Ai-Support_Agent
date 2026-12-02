@@ -17,6 +17,14 @@ describe('web console hosting', () => {
     expect(res.headers['content-security-policy']).toMatch(/script-src 'self'/);
   });
 
+  it('serves the logo/favicon and links it from the console and the API docs', async () => {
+    const icon = await request(app).get('/favicon.svg');
+    expect(icon.status).toBe(200);
+    expect(icon.headers['content-type']).toMatch(/image\/svg\+xml/);
+    expect((await request(app).get('/')).text).toContain('<link rel="icon" href="favicon.svg"');
+    expect((await request(app).get('/docs/')).text).toContain('/favicon.svg');
+  });
+
   it('serves its script and stylesheet', async () => {
     const script = await request(app).get('/app.js');
     expect(script.status).toBe(200);

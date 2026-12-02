@@ -102,13 +102,10 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .brand-mark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--accent-text);
+  display: block;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
 }
 .tenant { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .tenant label { color: var(--muted); }
