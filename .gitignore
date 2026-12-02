@@ -1,0 +1,21 @@
+# dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# secrets and local config
+.env
+.env.*
+!.env.example
+
+# runtime data
+uploads/
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+
+# local tooling files
+CLAUDE.md
+.claude/
