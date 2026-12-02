@@ -241,6 +241,7 @@ td .error-text { color: var(--danger); font-size: 12px; }
   color: var(--muted);
 }
 .dropzone.dragging { border-color: var(--accent); color: var(--accent); }
+.dropzone.disabled { opacity: 0.5; }
 
 .result { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 8px; }
 .result p { margin: 6px 0 0; white-space: pre-wrap; font-size: 13px; }

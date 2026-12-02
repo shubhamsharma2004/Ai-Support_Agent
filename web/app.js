@@ -9,7 +9,11 @@ const DEMO_TENANTS = [
 ];
 const CUSTOM = 'custom';
 const STORAGE_KEY = 'support-console.api-key';
+const ORGS_KEY = 'support-console.organizations';
 const POLL_MS = 2_000;
+// Read-mostly data (organization, customers, knowledge base list, prompts) is cached per tab
+// for this long, so switching pages doesn't repeat slow requests.
+const CACHE_TTL_MS = 2 * 60_000;
 
 const TOOL_LABELS = {
   search_knowledge_base: 'Searched the knowledge base',
@@ -154,6 +158,49 @@ async function api(path, { method = 'GET', body, formData, headers = {} } = {}) 
   return data;
 }
 
+// ---------------------------------------------------------------- session cache
+
+/** Short, non-reversible tag of the API key, so cached data of different organizations never mixes. */
+function keyTag(apiKey) {
+  let hash = 5381;
+  for (const char of apiKey) hash = ((hash * 33) ^ char.charCodeAt(0)) >>> 0;
+  return hash.toString(36);
+}
+
+const cacheKey = (path) => `support-console.cache:${keyTag(state.apiKey)}:${path}`;
+
+/**
+ * GET with a per-tab cache (sessionStorage): cleared when the tab closes, never shared with
+ * other tabs. Only for data that rarely changes; anything live (document status,
+ * conversations, tickets) always goes to the API.
+ */
+async function cachedApi(path) {
+  try {
+    const hit = JSON.parse(sessionStorage.getItem(cacheKey(path)) ?? 'null');
+    if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.data;
+  } catch {
+    // storage unavailable or corrupt entry: fall through to the API
+  }
+  const data = await api(path);
+  try {
+    sessionStorage.setItem(cacheKey(path), JSON.stringify({ at: Date.now(), data }));
+  } catch {
+    // storage full or unavailable: the data still works, just uncached
+  }
+  return data;
+}
+
+/** Drops cached responses after a change, so the next read is fresh. */
+function invalidateCache(...paths) {
+  for (const path of paths) {
+    try {
+      sessionStorage.removeItem(cacheKey(path));
+    } catch {
+      // nothing to drop
+    }
+  }
+}
+
 /** Reads a Server-Sent Events response body and yields { event, data } objects. */
 async function* readServerSentEvents(response) {
   const reader = response.body.getReader();
@@ -180,13 +227,48 @@ async function* readServerSentEvents(response) {
 
 // ---------------------------------------------------------------- tenant selection
 
+/**
+ * Organizations added in this browser (created in Settings or pasted), remembered by name so
+ * they appear in the picker. Stored in localStorage on this device only, like the selected key.
+ */
+function savedOrganizations() {
+  try {
+    const list = JSON.parse(localStorage.getItem(ORGS_KEY) ?? '[]');
+    return Array.isArray(list) ? list.filter((o) => o && typeof o.key === 'string' && typeof o.name === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberOrganization(name, key) {
+  if (DEMO_TENANTS.some((tenant) => tenant.key === key)) return;
+  const list = savedOrganizations().filter((o) => o.key !== key);
+  list.push({ name, key });
+  try {
+    localStorage.setItem(ORGS_KEY, JSON.stringify(list));
+  } catch {
+    // not critical: the organization just won't be listed next time
+  }
+}
+
+/** Fills the organization picker: demo shops, remembered organizations, then "paste a key". */
+function renderTenantOptions(selectedKey) {
+  const select = $('#tenant-select');
+  const known = [
+    ...DEMO_TENANTS.map((tenant) => ({ label: tenant.label, key: tenant.key })),
+    ...savedOrganizations().map((o) => ({ label: o.name, key: o.key })),
+  ];
+  select.replaceChildren(
+    ...known.map((o) => el('option', { value: o.key }, o.label)),
+    el('option', { value: CUSTOM }, 'Other organization (paste key)...'),
+  );
+  // Set after the options exist: "selected" on detached options isn't reliable in every browser.
+  select.value = known.some((o) => o.key === selectedKey) ? selectedKey : CUSTOM;
+}
+
 function setupTenantPicker() {
   const select = $('#tenant-select');
   const customInput = $('#custom-key');
-  select.append(
-    ...DEMO_TENANTS.map((tenant) => el('option', { value: tenant.key }, tenant.label)),
-    el('option', { value: CUSTOM }, 'Other organization (paste key)...'),
-  );
 
   let saved = '';
   try {
@@ -194,23 +276,23 @@ function setupTenantPicker() {
   } catch {
     // storage unavailable (private mode): fall back to the first demo tenant
   }
-  const isDemo = DEMO_TENANTS.some((tenant) => tenant.key === saved);
-  if (saved && !isDemo) {
-    select.value = CUSTOM;
+  const initialKey = saved || DEMO_TENANTS[0].key;
+  renderTenantOptions(initialKey);
+  if (select.value === CUSTOM) {
     customInput.hidden = false;
-    customInput.value = saved;
-  } else {
-    select.value = saved || DEMO_TENANTS[0].key;
+    customInput.value = initialKey;
   }
 
   select.addEventListener('change', () => {
     customInput.hidden = select.value !== CUSTOM;
-    if (select.value === CUSTOM) customInput.focus();
-    else switchTenant(select.value);
+    if (select.value === CUSTOM) {
+      customInput.value = '';
+      customInput.focus();
+    } else switchTenant(select.value);
   });
   customInput.addEventListener('change', () => switchTenant(customInput.value.trim()));
 
-  return select.value === CUSTOM ? customInput.value : select.value;
+  return initialKey;
 }
 
 async function switchTenant(apiKey) {
@@ -238,9 +320,14 @@ async function switchTenant(apiKey) {
     $('#view').replaceChildren(el('p', { class: 'empty' }, 'Choose an organization to start.'));
     return;
   }
+  status.textContent = 'Signing in...';
   try {
-    state.org = await api('/api/v1/organization');
+    state.org = await cachedApi('/api/v1/organization');
     status.textContent = `Signed in as ${state.org.name}`;
+    // A pasted key that works is remembered under the organization's name.
+    rememberOrganization(state.org.name, apiKey);
+    renderTenantOptions(apiKey);
+    $('#custom-key').hidden = $('#tenant-select').value !== CUSTOM;
   } catch (err) {
     status.textContent = err.status === 401 ? 'Invalid API key' : err.message;
     status.className = 'tenant-status error';
@@ -264,6 +351,9 @@ async function render() {
     link.classList.toggle('active', link.dataset.view === state.view);
   });
   if (!state.org) return;
+  // Immediate feedback: the old page is replaced at once instead of staying frozen while
+  // the new page's data loads.
+  $('#view').replaceChildren(el('p', { class: 'empty' }, 'Loading...'));
   try {
     await VIEWS[state.view]($('#view'));
   } catch (err) {
@@ -279,7 +369,7 @@ function stopPolling() {
 // ---------------------------------------------------------------- chat view
 
 async function renderChat(root) {
-  state.customers = (await api('/api/v1/customers')).items;
+  state.customers = (await cachedApi('/api/v1/customers')).items;
   if (!state.customers.some((c) => c.id === state.customerId)) {
     state.customerId = state.customers[0]?.id ?? null;
     state.conversationId = null;
@@ -343,7 +433,14 @@ async function renderChat(root) {
   );
 
   if (!state.customerId) {
-    $('#thread').replaceChildren(el('p', { class: 'empty' }, 'This organization has no customers yet.'));
+    $('#thread').replaceChildren(
+      el(
+        'p',
+        { class: 'empty' },
+        'This organization has no customers yet. Customers and orders are mock data created by npm run db:seed for the demo organizations; use Knowledge base > Test retrieval to try this organization\'s documents.',
+      ),
+    );
+    $('#composer').hidden = true;
     return;
   }
   await loadConversations();
@@ -593,7 +690,7 @@ function currentConversation() {
 // ---------------------------------------------------------------- knowledge base view
 
 async function renderKnowledge(root) {
-  state.knowledgeBases = (await api('/api/v1/knowledge-bases')).items;
+  state.knowledgeBases = (await cachedApi('/api/v1/knowledge-bases')).items;
   if (!state.knowledgeBases.some((kb) => kb.id === state.knowledgeBaseId)) {
     state.knowledgeBaseId = state.knowledgeBases[0]?.id ?? null;
   }
@@ -602,7 +699,7 @@ async function renderKnowledge(root) {
   const dropzone = el(
     'div',
     {
-      class: 'dropzone',
+      class: `dropzone${state.knowledgeBaseId ? '' : ' disabled'}`,
       ondragover: (e) => {
         e.preventDefault();
         dropzone.classList.add('dragging');
@@ -627,18 +724,20 @@ async function renderKnowledge(root) {
       el(
         'div',
         { class: 'row' },
-        el(
-          'select',
-          {
-            id: 'kb-select',
-            'aria-label': 'Knowledge base',
-            onchange: (e) => {
-              state.knowledgeBaseId = e.target.value;
-              loadDocuments();
-            },
-          },
-          state.knowledgeBases.map((kb) => el('option', { value: kb.id, selected: kb.id === state.knowledgeBaseId }, kb.name)),
-        ),
+        state.knowledgeBases.length
+          ? el(
+              'select',
+              {
+                id: 'kb-select',
+                'aria-label': 'Knowledge base',
+                onchange: (e) => {
+                  state.knowledgeBaseId = e.target.value;
+                  loadDocuments();
+                },
+              },
+              state.knowledgeBases.map((kb) => el('option', { value: kb.id, selected: kb.id === state.knowledgeBaseId }, kb.name)),
+            )
+          : el('span', { class: 'muted' }, 'No knowledge bases yet. Create one (e.g. "Help Center") to upload documents.'),
         el('span', { class: 'spacer' }),
         el(
           'form',
@@ -679,6 +778,7 @@ async function createKnowledgeBase(event) {
   try {
     // (form.name would be the form's own name property, hence "kbName")
     const kb = await api('/api/v1/knowledge-bases', { method: 'POST', body: { name: form.kbName.value.trim() } });
+    invalidateCache('/api/v1/knowledge-bases');
     state.knowledgeBaseId = kb.id;
     toast(`Knowledge base "${kb.name}" created`);
     await render();
@@ -735,6 +835,10 @@ async function loadDocuments() {
 }
 
 async function uploadFiles(files) {
+  if (!state.knowledgeBaseId) {
+    toast('Create a knowledge base first, then upload documents into it.', true);
+    return;
+  }
   for (const file of files) {
     const formData = new FormData();
     formData.append('file', file);
@@ -916,8 +1020,12 @@ async function loadTickets() {
   const params = new URLSearchParams();
   if (form?.status.value) params.set('status', form.status.value);
   if (form?.kind.value) params.set('kind', form.kind.value);
-  const tickets = (await api(`/api/v1/tickets?${params}`)).items;
-  const customers = new Map((await api('/api/v1/customers')).items.map((c) => [c.id, c]));
+  const [ticketList, customerList] = await Promise.all([
+    api(`/api/v1/tickets?${params}`),
+    cachedApi('/api/v1/customers'),
+  ]);
+  const tickets = ticketList.items;
+  const customers = new Map(customerList.items.map((c) => [c.id, c]));
 
   $('#tickets').replaceChildren(
     tickets.length
@@ -968,8 +1076,8 @@ async function updateTicket(ticketId, status) {
 
 async function renderSettings(root) {
   const [active, versions, usage] = await Promise.all([
-    api('/api/v1/organization/system-prompt'),
-    api('/api/v1/organization/system-prompt/versions'),
+    cachedApi('/api/v1/organization/system-prompt'),
+    cachedApi('/api/v1/organization/system-prompt/versions'),
     api('/api/v1/usage'),
   ]);
 
@@ -1047,6 +1155,7 @@ async function savePrompt(event) {
   event.preventDefault();
   try {
     const saved = await api('/api/v1/organization/system-prompt', { method: 'PUT', body: { content: event.target.content.value.trim() } });
+    invalidateCache('/api/v1/organization/system-prompt', '/api/v1/organization/system-prompt/versions');
     toast(`Saved as version ${saved.version}`);
     await render();
   } catch (err) {
@@ -1057,6 +1166,7 @@ async function savePrompt(event) {
 async function activatePrompt(version) {
   try {
     await api(`/api/v1/organization/system-prompt/versions/${version}/activate`, { method: 'POST' });
+    invalidateCache('/api/v1/organization/system-prompt', '/api/v1/organization/system-prompt/versions');
     toast(`Version ${version} is active`);
     await render();
   } catch (err) {
@@ -1075,10 +1185,17 @@ async function createOrganization(event) {
       headers: { 'x-api-key': '', 'x-admin-key': form.adminKey.value.trim() },
       body: { name: form.orgName.value.trim() },
     });
+    // Remembered right away, so it appears in the organization picker by name.
+    rememberOrganization(created.organization.name, created.apiKey);
     output.replaceChildren(
       el('p', {}, `Created ${created.organization.name}. Its API key (copy it now, it is not shown again):`),
       el('div', { class: 'secret' }, created.apiKey),
-      el('p', { class: 'muted small' }, 'Choose "Other organization" at the top and paste this key to use it.'),
+      el(
+        'div',
+        { class: 'row', style: 'margin-top:8px' },
+        el('button', { class: 'primary', onclick: () => switchTenant(created.apiKey) }, `Switch to ${created.organization.name}`),
+        el('span', { class: 'muted small' }, 'It is also listed in the organization picker at the top.'),
+      ),
     );
     form.reset();
   } catch (err) {

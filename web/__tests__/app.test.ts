@@ -70,6 +70,10 @@ const fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
   const method = init.method ?? 'GET';
   requests.push({ method, url, headers: (init.headers ?? {}) as Record<string, string> });
   const route = `${method} ${url}`;
+  const apiKey = (init.headers as Record<string, string> | undefined)?.['x-api-key'];
+  if (route === 'GET /api/v1/organization' && apiKey === 'sa_gada_test_key') {
+    return fakeResponse({ id: 'org-2', name: 'Gada Electronics' });
+  }
   if (route === 'GET /api/v1/organization') return fakeResponse({ id: 'org-1', name: 'Acme Gadgets' });
   if (route === 'GET /api/v1/customers') return fakeResponse({ items: [ALEX] });
   if (route.startsWith('GET /api/v1/conversations?')) return fakeResponse({ items: [conversation] });
@@ -203,5 +207,36 @@ describe('web console', () => {
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(document.querySelector('.modal')).toBeNull();
+  });
+
+  it('reuses cached read-mostly data when switching pages', async () => {
+    const kbListRequests = () => requests.filter((r) => r.url === '/api/v1/knowledge-bases').length;
+    const before = kbListRequests();
+
+    location.hash = '#chat';
+    await waitFor(() => document.querySelector('#thread .message'));
+    location.hash = '#knowledge';
+    await waitFor(() => document.querySelector('#documents table'));
+
+    // The knowledge base list came from sessionStorage; document statuses were fetched again.
+    expect(kbListRequests()).toBe(before);
+    expect(requests.filter((r) => r.url.endsWith('/documents')).length).toBeGreaterThan(1);
+  });
+
+  it('remembers a pasted organization key by name in the picker', async () => {
+    const select = document.querySelector<HTMLSelectElement>('#tenant-select')!;
+    const customInput = document.querySelector<HTMLInputElement>('#custom-key')!;
+    select.value = 'custom';
+    select.dispatchEvent(new Event('change'));
+    customInput.value = 'sa_gada_test_key';
+    customInput.dispatchEvent(new Event('change'));
+
+    await waitFor(() => text('#tenant-status').includes('Gada Electronics'));
+    const selected = select.options[select.selectedIndex];
+    expect(selected?.textContent).toBe('Gada Electronics');
+    expect(customInput.hidden).toBe(true);
+    expect(JSON.parse(localStorage.getItem('support-console.organizations') ?? '[]')).toEqual([
+      { name: 'Gada Electronics', key: 'sa_gada_test_key' },
+    ]);
   });
 });
