@@ -718,6 +718,26 @@ generated from it, so the documentation can't drift from what the API accepts.
 
 ---
 
+## The web console
+
+The assignment asks for REST APIs, not a UI, but the workflow has to be demonstrated live
+(upload, retrieval, conversation, tool execution). I added a small console in `web/`, served
+by the API at `/`:
+
+- **Plain HTML, CSS and JavaScript, no build step.** The project is about the backend, so I
+  didn't want a second toolchain (React/Vite) to install, build and explain. It deploys
+  together with the API.
+- **It is just another API client.** Every action calls the same documented REST endpoints
+  with the organization's API key, so the demo also shows the API is complete.
+- **XSS-safe by construction.** All user and LLM text is inserted with `textContent` (a tiny
+  `el()` helper builds elements), never `innerHTML`. A reply containing
+  `<img onerror=...>` is shown as text; a test checks exactly that. The content security
+  policy only allows scripts from the same origin, and the page has no inline scripts.
+- **Streaming** uses `fetch()` and reads the Server-Sent Events from the response body
+  (`EventSource` can't send a POST body or headers).
+- **Tested** in a simulated browser (happy-dom) against a fake API: rendering of tool steps
+  and sources, streaming, escalation status, document statuses.
+
 ## What the first live run taught me
 
 The test suite fakes the LLM and the embeddings, so some problems only showed up against the

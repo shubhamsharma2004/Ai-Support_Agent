@@ -56,6 +56,21 @@ npm run db:seed             # demo orgs, customers, orders and sample documents 
 `npm run db:seed` prints each demo organization's API key and knowledge base id. The worker
 must be running for the sample documents to become `ready`.
 
+### Web console
+
+Open **http://localhost:3000** for a small web app served by the API itself (plain
+HTML/CSS/JavaScript in `web/`, no build step). Pick a demo organization at the top, then:
+
+| Page | What you can do |
+| --- | --- |
+| Chat | Pick a customer, chat as them with streaming replies; see which tools the agent used, the sources it cited, and when it escalates |
+| Knowledge base | Upload PDF/TXT (drag and drop), watch `pending -> processing -> ready`, delete or reindex, and test retrieval with similarity scores |
+| Tickets | Tickets and escalations created by the agent; change their status |
+| Settings | Edit and version the system prompt, see token usage, create a new organization with the admin key |
+
+The console only calls the documented REST API with the organization's API key, so
+everything it shows can also be done with curl, Postman or the Swagger UI at `/docs`.
+
 ### Configuration
 
 Model names are never hardcoded: copy the exact model ids from Google AI Studio / the Groq
@@ -221,6 +236,7 @@ src/
     tickets/  tools/  agent/  conversations/  usage/  health/
   docs/                 API catalog -> OpenAPI (/docs) and Postman
 scripts/                Seed, retrieval evaluation, Postman generator
+web/                    Web console (served at /), plain HTML/CSS/JS
 sample-data/            Sample knowledge base documents per demo organization
 test/helpers/           PGlite test database, fake LLM and embedder, in-memory storage
 docs/                   Architecture, API reference, interview notes, Postman collection
