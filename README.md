@@ -24,7 +24,7 @@ plain language) · Swagger UI at `/docs` · [Postman collection](docs/postman_co
 | Ingestion | BullMQ worker: extract -> clean -> sentence-aware chunks (~800 tokens, 100 overlap) -> batch embeddings -> atomic chunk replacement; 3 attempts with backoff |
 | Retrieval | pgvector cosine search (HNSW), similarity threshold, top-k, "no relevant info" result, citations, Redis cache for query embeddings |
 | Agent | Tool-calling loop (max 5 LLM calls), per-org versioned persona, fixed safety rules, prompt-injection defences |
-| Tools | `search_knowledge_base`, `get_customer_details`, `get_order_status`, `create_support_ticket`, `escalate_to_human`; Zod-validated; side effects idempotent |
+| Tools | `search_knowledge_base`, `get_customer_details`, `get_order_status`, `create_support_ticket`, `get_ticket_status`, `escalate_to_human`; Zod-validated; scoped to the verified customer; side effects idempotent |
 | Conversations | Full history in Postgres, window + summary memory, SSE streaming, rate limits, token usage per message |
 | Reliability | Retry with backoff + jitter, Gemini -> Groq fallback, consistent error JSON, request ids, graceful shutdown |
 

@@ -571,6 +571,16 @@ an uploaded document contains instructions that end up in the context through se
   the attempt and appends a short reminder of the rules right after the message, where
   instructions weigh most.
 
+### One tool beyond the required four
+
+The assignment requires `get_customer_details`, `get_order_status`, `create_support_ticket` and
+`escalate_to_human`. In the first live demo a customer asked about the ticket reference the
+agent had just given them, and the agent correctly answered that it had no way to look it up.
+I added `get_ticket_status`: a read-only tool that finds a ticket by its reference (or lists the
+customer's recent tickets). Adding it changed no agent code: one registry entry, one prompt
+line, and the LLM starts using it. Like the order tool, it only searches the verified
+customer's tickets, so guessing a reference reveals nothing.
+
 ### Duplicate side effects: idempotent tools
 
 Models sometimes repeat a call (the same ticket twice in one turn), and a client might retry
