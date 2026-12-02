@@ -32,6 +32,17 @@ describe('parseEnv', () => {
     expect(() => parseEnv(missingKey)).toThrow(/LLM_API_KEY/);
   });
 
+  it('ignores spaces and line breaks around values (e.g. pasted into a hosting dashboard)', () => {
+    const env = parseEnv({ ...validEnv, REDIS_URL: '  redis://default:pw@cache.example.com:6379\n' });
+    expect(env.REDIS_URL).toBe('redis://default:pw@cache.example.com:6379');
+  });
+
+  it('still rejects text that is not a URL', () => {
+    expect(() => parseEnv({ ...validEnv, REDIS_URL: 'redis-cli -u redis://default:pw@host:6379' })).toThrow(
+      /REDIS_URL/,
+    );
+  });
+
   it('rejects a half-configured fallback provider', () => {
     expect(() =>
       parseEnv({

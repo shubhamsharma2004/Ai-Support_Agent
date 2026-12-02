@@ -97,7 +97,12 @@ export const envSchema = z
 export type Env = z.infer<typeof envSchema>;
 
 export function parseEnv(raw: NodeJS.ProcessEnv): Env {
-  const result = envSchema.safeParse(raw);
+  // Values pasted into a hosting dashboard often carry a stray space or newline, which would
+  // make an otherwise correct URL "invalid". Surrounding whitespace is never meaningful here.
+  const trimmed = Object.fromEntries(
+    Object.entries(raw).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]),
+  );
+  const result = envSchema.safeParse(trimmed);
   if (!result.success) {
     // Fail fast at startup with a readable list, rather than crashing later mid-request.
     throw new Error(`Invalid environment configuration:\n${z.prettifyError(result.error)}`);
