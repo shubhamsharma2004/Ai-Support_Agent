@@ -7,7 +7,7 @@ I update this file at the end of every phase.
 | --- | --- |
 | 1. Project setup, infra, shared layer, health | Done |
 | 2. DB schema, migrations, seed, organizations, knowledge bases | Done |
-| 3. Documents + ingestion worker | Pending |
+| 3. Documents + ingestion worker | Done |
 | 4. LLM client + retrieval | Pending |
 | 5. Tools + agent loop | Pending |
 | 6. Conversations, memory, rate limiting, usage | Pending |
@@ -236,6 +236,123 @@ repository could never catch. The whole suite still runs in a few seconds with n
 
 ---
 
+## 3. Documents and the ingestion worker (Phase 3)
+
+### The flow, step by step
+
+1. **Upload** (`POST /knowledge-bases/:kbId/documents`, API process): check the knowledge
+   base belongs to the caller, check the file type, hash the bytes, insert a `pending`
+   row, save the file, and queue a job. Respond `202 Accepted` at once.
+2. **Queue** (Redis + BullMQ): the job carries only `{ orgId, documentId }`.
+3. **Worker** (separate process): mark the document `processing` -> read the file ->
+   extract text -> split into chunks -> embed the chunks -> in one transaction, replace the
+   document's chunks and mark it `ready`. On failure, mark it `failed` with a reason.
+
+**Why a separate worker process?** Parsing a PDF and calling the embeddings API take
+seconds. In the API process that would hold an HTTP request open and slow every other
+request. A queue also gives retries, and workers can be scaled separately from the API.
+
+### Upload validation
+
+- The type is decided by the **extension and then confirmed from the bytes**: a PDF must
+  start with `%PDF-`; a `.txt` must be valid UTF-8 with no NUL bytes. The client's
+  `Content-Type` header is ignored because a client can send anything.
+- Size limit (`MAX_UPLOAD_MB`) enforced by multer, mapped to `413`; wrong type is `415`.
+- The file is held in memory (bounded by the limit) so it can be hashed and checked
+  before anything is written to disk.
+- Files are stored as `<orgId>/<kbId>/<documentId>.pdf`. The user's filename is only
+  stored in the database, never used in a path, so `../../etc/passwd` can't do anything.
+  The storage layer also refuses any key that resolves outside its root folder.
+
+### How duplicates are prevented (three layers)
+
+| Layer | Duplicate it prevents | How |
+| --- | --- | --- |
+| Upload | Same file uploaded twice into one KB | `UNIQUE (knowledge_base_id, content_hash)`, returned as 409 with the existing id |
+| Queue | Same document processed twice at the same time | BullMQ `jobId = documentId`: adding a job whose id is already waiting or running is a no-op |
+| Storage | Duplicate chunks after a retry or reindex | One transaction: delete the document's chunks, insert the new ones, mark ready |
+
+The third layer is what makes the worker **idempotent**: running a job once or five times
+gives the same result. That matters because queues guarantee *at-least-once* delivery: if
+a worker crashes mid-job, BullMQ hands the job to another worker.
+
+Finished jobs are removed from Redis (`removeOnComplete/removeOnFail`) so the same
+document id can be queued again by reindex. The outcome lives on the document row.
+
+### Status lifecycle and failures
+
+`pending -> processing -> ready`, or `-> failed` with an `error_message`.
+
+| Failure | Example | What happens |
+| --- | --- | --- |
+| Temporary | 429 rate limit, network error, 5xx | Retried inside the call (up to 3 times, backoff), then the whole job is retried by BullMQ (3 attempts, 5s then 10s). Status stays `processing` until the last attempt fails. |
+| Permanent | Corrupt PDF, no extractable text (scanned PDF), 401 bad API key, unknown model | Marked `failed` at once; `UnrecoverableError` tells BullMQ not to retry, since it would fail the same way. |
+| Queue down at upload | Redis not reachable | Document marked `failed` with "retry with reindex", API returns 503. |
+| Deleted while queued or processing | User deletes the document | The worker finds no row and skips. The final transaction locks the row (`SELECT ... FOR UPDATE`), so a delete either waits for it or makes it find nothing. |
+
+The stored error message is safe to show the tenant ("Embedding failed: provider
+returned HTTP 401"). Full details go to the logs only.
+
+**Why retry in two places?** The retry around each embeddings request handles short blips
+(one 429) without restarting the job. The BullMQ retry handles longer outages, and it
+waits seconds between attempts instead of hammering the provider.
+
+**Backoff with jitter:** waits double each time (1s, 2s, 4s), randomised between 50% and
+100%, so many clients that failed at the same moment don't all retry at the same moment.
+If the provider sends `Retry-After`, that wait is used instead.
+
+### Chunking
+
+- **Size ~800 tokens, overlap ~100.** Small enough that a chunk is about one topic (a
+  focused embedding, a precise citation), and large enough to carry context. The overlap
+  repeats the end of a chunk at the start of the next, so a fact on a boundary is still
+  complete in one chunk.
+- **Sentence-aware.** Text is split into paragraphs, then into sentences with
+  `Intl.Segmenter` (built into Node, handles "e.g." and "$5.99" better than splitting on
+  periods). Chunks are built from whole sentences only. A sentence longer than a whole chunk
+  is the only thing cut, at word boundaries.
+- **Token count is estimated** as characters / 4. Each model has its own tokenizer, and
+  chunk size only needs to be roughly right, so I don't ship a tokenizer for a model we don't
+  call. The estimate counts the joining space too, so the 800 limit is a real upper bound.
+- **PDF text cleanup first.** PDFs break lines mid-sentence and add page markers. A line
+  break is joined into a space when the line doesn't end a sentence and the next line starts
+  in lower case; headings keep their break. Words hyphenated across lines are rejoined.
+
+### Embeddings
+
+- An `EmbeddingProvider` interface (`embed(texts) -> vectors`). Ingestion and (in Phase 4)
+  retrieval depend only on it. Gemini and Ollama both expose OpenAI-compatible endpoints,
+  so one implementation built on the official `openai` SDK serves both; they differ only in
+  base URL and in whether the `dimensions` parameter is sent.
+- **768 dimensions.** Gemini's embedding model can return shorter vectors on request;
+  Ollama's `nomic-embed-text` is natively 768. Every vector's length is checked, and the
+  worker refuses to start if `EMBEDDING_DIM` doesn't match the database column, because
+  a mismatch would otherwise fail on every insert with a confusing error.
+- Batches (`EMBEDDING_BATCH_SIZE`) are sent **one after another**, not in parallel:
+  free tiers limit requests per minute, and a parallel burst just turns into 429s.
+- The SDK's built-in retries are switched off (`maxRetries: 0`) so retry behaviour lives in
+  one place, my `withRetry`, where it is visible, logged and tested.
+
+### Testing this phase
+
+- The chunker and text cleanup are pure functions with unit tests (size limit, overlap, no
+  lost text, sentence boundaries, oversized sentences).
+- The processor runs against PGlite with a **fake embedder** (words hashed into vector
+  slots, so similar texts get similar vectors). Tests cover the happy path, running twice
+  (same chunk count = idempotent), the sample PDF, deleted documents, empty files, retries
+  vs last attempt, and a 401 that must not be retried.
+- The embeddings client is tested with a fake `fetch`: batching, re-ordering by index, a 429
+  retried with `Retry-After`, a 401 not retried, wrong vector size.
+- The upload API is tested end to end with storage and queue swapped for in-memory fakes.
+
+### What I'd add for production
+
+Object storage (S3) behind the same `FileStorage` interface, virus scanning of uploads,
+OCR for scanned PDFs, streaming uploads instead of in-memory for large files, a
+dead-letter view of failed jobs, and job progress reporting for very large documents.
+
+---
+
 ## Likely interview questions (growing list)
 
 1. **Why feature-based instead of layered folders?** Changes stay local, boundaries are
@@ -266,3 +383,18 @@ repository could never catch. The whole suite still runs in a few seconds with n
 10. **Why PGlite in tests instead of mocking the database?** Mocks can't catch a wrong
     `WHERE`, a missing constraint or a migration error. PGlite runs the real Postgres engine
     in-process, so the tests are realistic and still need no Docker.
+11. **What happens if the worker crashes halfway through a document?** BullMQ notices the
+    job stalled and hands it to a worker again. Because chunks are replaced in one transaction,
+    the half-finished attempt left nothing behind and the re-run produces exactly one set of chunks.
+12. **How do you stop the same document being processed twice?** `jobId = documentId` in
+    the queue, a content-hash unique constraint at upload, and delete-then-insert of chunks in
+    one transaction at the end.
+13. **Why ~800-token chunks with 100 overlap?** One topic per chunk gives focused embeddings
+    and precise citations; overlap keeps facts that sit on a boundary intact. Cuts happen only
+    between sentences.
+14. **Which errors do you retry?** 429, timeouts, 5xx and network errors, with exponential
+    backoff and jitter (and `Retry-After` when sent). Not 400/401/404 or a corrupt file: those
+    fail the same way every time, so the job fails at once with a clear reason.
+15. **Why return 202 for an upload?** The file is safely stored, but the useful work
+    (extract, embed) happens later in the worker. 202 means "accepted, not finished"; the
+    client polls the document's status.

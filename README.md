@@ -27,9 +27,13 @@ npm install
 cp .env.example .env        # then fill in ADMIN_API_KEY, LLM_API_KEY, LLM_MODEL, EMBEDDING_MODEL
 docker compose up -d        # Postgres (pgvector) on 5432, Redis on 6379
 npm run db:migrate          # create the tables
-npm run db:seed             # 2 demo organizations with customers and orders (re-runnable)
+npm run db:seed             # 2 demo orgs with customers, orders and sample documents (re-runnable)
 npm run dev                 # API on http://localhost:3000
+npm run dev:worker          # in a second terminal: ingests uploaded documents
 ```
+
+The API and the worker are separate processes. The API stores an upload and queues it
+(Redis/BullMQ); the worker extracts the text, chunks it, embeds it and stores the chunks.
 
 `ADMIN_API_KEY` is any random string of 24+ characters, for example:
 `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
@@ -46,7 +50,8 @@ curl http://localhost:3000/health/ready   # readiness -> 200 when Postgres and R
 | Script | What it does |
 | --- | --- |
 | `npm run dev` | API with hot reload (tsx) |
-| `npm run build` / `npm start` | Compile to `dist/` and run it |
+| `npm run dev:worker` | Ingestion worker with hot reload |
+| `npm run build` / `npm start` / `npm run start:worker` | Compile to `dist/` and run the API / worker |
 | `npm run typecheck` | Strict type check, including tests |
 | `npm test` | Unit + HTTP tests (no LLM calls, no running infra needed) |
 | `npm run db:generate` / `npm run db:migrate` | Drizzle migrations |
@@ -85,12 +90,26 @@ SHA-256 hash is stored. The seed script creates two organizations with fixed dem
 | `GET` | `/api/v1/knowledge-bases` | tenant | List knowledge bases |
 | `GET` | `/api/v1/knowledge-bases/:kbId` | tenant | Get one |
 | `PATCH` | `/api/v1/knowledge-bases/:kbId` | tenant | Rename / change description |
-| `DELETE` | `/api/v1/knowledge-bases/:kbId` | tenant | Delete (cascades to its documents and chunks) |
+| `DELETE` | `/api/v1/knowledge-bases/:kbId` | tenant | Delete (cascades to its documents, chunks and files) |
+| `POST` | `/api/v1/knowledge-bases/:kbId/documents` | tenant | Upload a PDF/TXT (multipart field `file`); 202, processed in the background |
+| `GET` | `/api/v1/knowledge-bases/:kbId/documents` | tenant | List documents (`?status=pending\|processing\|ready\|failed`) |
+| `GET` | `/api/v1/knowledge-bases/:kbId/documents/:documentId` | tenant | One document, including its processing status |
+| `DELETE` | `/api/v1/knowledge-bases/:kbId/documents/:documentId` | tenant | Delete the document, its chunks and its file |
+| `POST` | `/api/v1/knowledge-bases/:kbId/documents/:documentId/reindex` | tenant | Process the document again (e.g. after a failure) |
+
+Uploads are limited to `.pdf` and `.txt` files of up to `MAX_UPLOAD_MB` (10 MB by default).
+The file's bytes are checked, not just its name. Uploading the same file twice to one
+knowledge base returns 409 with the id of the existing document.
 
 Quick check after seeding:
 
 ```bash
 curl -H "x-api-key: sa_demo_acme_gadgets_local_dev_key" http://localhost:3000/api/v1/knowledge-bases
+
+# upload a document and watch its status go pending -> processing -> ready
+curl -X POST http://localhost:3000/api/v1/knowledge-bases/<kbId>/documents \
+  -H "x-api-key: sa_demo_acme_gadgets_local_dev_key" \
+  -F "file=@sample-data/acme-gadgets/faq.txt"
 
 curl -X POST http://localhost:3000/api/v1/admin/organizations \
   -H "x-admin-key: $ADMIN_API_KEY" -H "content-type: application/json" \
@@ -105,11 +124,13 @@ I organized the code by feature (vertical slices) rather than by technical layer
 src/
   app.ts            Express wiring (middleware, routers, error handler)
   server.ts         HTTP entry point with graceful shutdown
+  worker.ts         BullMQ worker entry point (document ingestion)
   config/env.ts     Zod-validated environment
-  shared/           Cross-cutting infrastructure: db, redis, logger, errors, middleware
+  shared/           Cross-cutting infrastructure: db, redis, queue, llm, storage, logger, errors, middleware
   features/<name>/  routes -> controller -> service -> repository, plus Zod schemas, types, tests
 scripts/            Seed script (dev only)
-test/helpers/       Test utilities: in-memory Postgres (PGlite + pgvector), API helpers
+sample-data/        Sample knowledge base documents per demo organization
+test/helpers/       Test utilities: in-memory Postgres (PGlite + pgvector), fake embedder, API helpers
 ```
 
 Tests that need a database run against PGlite, which is real Postgres compiled to
