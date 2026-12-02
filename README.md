@@ -97,6 +97,12 @@ SHA-256 hash is stored. The seed script creates two organizations with fixed dem
 | `DELETE` | `/api/v1/knowledge-bases/:kbId/documents/:documentId` | tenant | Delete the document, its chunks and its file |
 | `POST` | `/api/v1/knowledge-bases/:kbId/documents/:documentId/reindex` | tenant | Process the document again (e.g. after a failure) |
 | `POST` | `/api/v1/retrieval/search` | tenant | Semantic search over the org's knowledge bases, with scores (for testing and tuning) |
+| `GET` | `/api/v1/customers` | tenant | List customers (`?email=` to find one) |
+| `GET` | `/api/v1/customers/:customerId` | tenant | One customer with their orders |
+| `GET` | `/api/v1/tickets` | tenant | Support tickets and escalations (`?status=`, `?kind=`, `?conversationId=`) |
+| `GET` | `/api/v1/tickets/:ticketId` | tenant | One ticket |
+| `PATCH` | `/api/v1/tickets/:ticketId` | tenant | Update a ticket's status |
+| `GET` | `/api/v1/tools` | tenant | The tool definitions the LLM receives |
 
 Uploads are limited to `.pdf` and `.txt` files of up to `MAX_UPLOAD_MB` (10 MB by default).
 The file's bytes are checked, not just its name. Uploading the same file twice to one
