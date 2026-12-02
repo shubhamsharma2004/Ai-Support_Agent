@@ -1,4 +1,5 @@
 import {
+  bigint,
   index,
   integer,
   jsonb,
@@ -51,6 +52,9 @@ export const messages = pgTable(
   'messages',
   {
     id: id(),
+    // Strict insertion order. created_at can't be used for ordering: every message saved
+    // in one transaction (tool call, tool result, reply) gets the same timestamp.
+    seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity(),
     orgId: orgIdColumn(),
     conversationId: uuid('conversation_id')
       .notNull()
@@ -68,9 +72,11 @@ export const messages = pgTable(
     promptTokens: integer('prompt_tokens'),
     completionTokens: integer('completion_tokens'),
     totalTokens: integer('total_tokens'),
+    // Which version of the org's system prompt produced this assistant message.
+    promptVersion: integer('prompt_version'),
     createdAt: createdAt(),
   },
-  (t) => [index('messages_conversation_created_idx').on(t.conversationId, t.createdAt)],
+  (t) => [index('messages_conversation_seq_idx').on(t.conversationId, t.seq)],
 );
 
 /**
@@ -121,7 +127,12 @@ export const tickets = pgTable(
   (t) => [index('tickets_org_status_idx').on(t.orgId, t.status)],
 );
 
-export const toolExecutionStatus = pgEnum('tool_execution_status', ['succeeded', 'failed']);
+// pending = claimed and running; failed executions may be claimed again.
+export const toolExecutionStatus = pgEnum('tool_execution_status', [
+  'pending',
+  'succeeded',
+  'failed',
+]);
 
 /**
  * Log of side-effecting tool calls. The unique idempotency key (conversation + tool +
@@ -142,6 +153,7 @@ export const toolExecutions = pgTable(
     result: jsonb('result'),
     status: toolExecutionStatus('status').notNull(),
     createdAt: createdAt(),
+    updatedAt: updatedAt(),
   },
   (t) => [unique('tool_executions_org_key_unique').on(t.orgId, t.idempotencyKey)],
 );
