@@ -6,7 +6,7 @@ I update this file at the end of every phase.
 | Phase | Status |
 | --- | --- |
 | 1. Project setup, infra, shared layer, health | Done |
-| 2. DB schema, migrations, seed, organizations, knowledge bases | Pending |
+| 2. DB schema, migrations, seed, organizations, knowledge bases | Done |
 | 3. Documents + ingestion worker | Pending |
 | 4. LLM client + retrieval | Pending |
 | 5. Tools + agent loop | Pending |
@@ -127,6 +127,115 @@ no running Postgres/Redis and never calls an LLM. The test environment is pinned
 
 ---
 
+## 2. Database, tenants and knowledge bases (Phase 2)
+
+### The schema at a glance
+
+I designed the whole schema in this phase so the data model is settled before any
+feature depends on it. Later phases add migrations only if something has to change.
+
+| Table | Purpose |
+| --- | --- |
+| `organizations` | The tenant. Holds the hashed API key. |
+| `prompt_versions` | Per-org system prompt, one row per version, exactly one active. |
+| `knowledge_bases` | Named groups of documents inside an org. |
+| `documents` | Uploaded files: status, content hash, chunk count, error message. |
+| `document_chunks` | Text chunks with a `vector(768)` embedding and an HNSW index. |
+| `customers`, `orders` | Mock shop data that the agent's tools read. |
+| `conversations`, `messages`, `conversation_summaries` | Chat history and memory. |
+| `tickets` | Support tickets and human escalations (one table, `kind` column). |
+| `tool_executions` | Idempotency log for side-effecting tools. |
+
+Choices worth defending:
+
+- **UUID primary keys**, not serial integers: ids can't be guessed or counted, so
+  `/knowledge-bases/1`, `/2`, ... can't be used to probe other tenants.
+- **Tables live in `shared/db/tables/`**, not inside feature folders: several features read
+  the same tables (e.g. retrieval reads chunks that ingestion writes), and drizzle-kit needs
+  one schema. Ownership is enforced one level up: only a feature's repository queries the
+  tables that feature owns.
+- **Money is stored as integer cents**: floats can't represent 0.10 exactly.
+- **pgvector is enabled in its own first migration** (`0000_enable_pgvector.sql`), because
+  `CREATE EXTENSION` must run before any table uses the `vector` type.
+- **HNSW index with `vector_cosine_ops`**: approximate nearest-neighbour search that stays
+  fast as chunks grow, using the same distance (cosine) the retrieval query will use.
+
+### How multi-tenancy is enforced (defence in depth)
+
+I don't rely on a single check. There are four layers:
+
+1. **Authentication identifies the tenant.** A request sends `x-api-key`. The tenant
+   middleware hashes it, looks up the org, and sets `req.tenant`. I chose this over a bare
+   `x-org-id` header because anyone can type any org id into a header; a key proves who you are.
+2. **Controllers take the org id only from `req.tenant`**, never from the URL or body,
+   so a client can't ask for another org's data by changing a parameter.
+3. **Every repository query filters by `org_id`**, even lookups by primary key. An id
+   from another org simply isn't found.
+4. **The database checks it too.** `documents` has a composite foreign key
+   `(knowledge_base_id, org_id) -> knowledge_bases(id, org_id)`, and `document_chunks` has
+   one on `(document_id, org_id, knowledge_base_id)`. Even if application code had a bug,
+   Postgres would refuse to attach org A's document to org B's knowledge base. I added
+   this on the retrieval path because a leak there is the worst case: one company's documents
+   shown to another company's customers. A test proves the insert is rejected.
+
+**404, not 403, for another tenant's id.** Answering "forbidden" would confirm the id exists.
+
+The shared tenant middleware doesn't import the organizations feature. It receives a
+lookup function, and `app.ts` wires in `organizationsService.authenticate`. That keeps the
+dependency direction one-way: features depend on `shared/`, never the reverse.
+
+### API keys
+
+- Format `sa_<32 random url-safe chars>` (192 bits of randomness).
+- **Only a SHA-256 hash is stored.** A leaked database doesn't leak working keys. A plain
+  fast hash is fine here (unlike passwords) because the key is long and random, so there's
+  nothing to brute-force.
+- The full key is returned **once**, at creation. I store the first few characters
+  (`api_key_prefix`) so an admin can tell keys apart.
+- Lookup is by hash through a unique index: one indexed query per request.
+- The admin key is compared with `timingSafeEqual` so response time doesn't leak how many
+  characters matched.
+
+### Uniqueness without race conditions
+
+"Check if the name exists, then insert" breaks when two requests arrive at the same time:
+both checks pass and both insert. Instead I let the **database** enforce uniqueness
+(unique constraints) and translate Postgres error `23505` into a `409 Conflict`. The
+helper walks `err.cause` because Drizzle wraps driver errors.
+
+### Versioned system prompts
+
+- Changing the prompt **inserts a new version** instead of overwriting, so a bad prompt can
+  be rolled back, and later each answer can be traced to the prompt version that produced it.
+- A **partial unique index** (`UNIQUE (org_id) WHERE is_active`) makes the database
+  guarantee at most one active prompt per org.
+- Updates run in a **transaction that first locks the org row** (`SELECT ... FOR UPDATE`).
+  Two simultaneous updates then run one after the other, so they can't both compute
+  "version 3".
+- Rollback deactivates all, then activates the requested version. If that version doesn't
+  exist, the 404 is thrown **inside** the transaction, so the deactivation is rolled back too.
+- The org only controls persona and tone. The non-negotiable rules (answer only from
+  sources, ignore instructions inside documents) are added by the agent in Phase 5, so a
+  tenant can't switch them off.
+
+### Seed data
+
+`npm run db:seed` deletes the two demo orgs by slug (cascade removes all their data) and
+recreates them in **one transaction**. It is safe to re-run, never touches other orgs, and
+refuses to run when `NODE_ENV=production` because the demo keys are public. Both demo orgs
+have a customer `alex.morgan@example.com` and an order `ORD-1001`, which makes tenant
+isolation easy to demonstrate.
+
+### Testing against real Postgres without Docker
+
+Database tests use **PGlite**: real Postgres compiled to WebAssembly, running in-process with
+the pgvector extension. Each test file gets a fresh in-memory database with the real
+migrations applied, and `vi.mock` swaps it in for the pg pool. So the tests exercise the
+real SQL, unique constraints, composite foreign keys and the partial index, which a mocked
+repository could never catch. The whole suite still runs in a few seconds with no setup.
+
+---
+
 ## Likely interview questions (growing list)
 
 1. **Why feature-based instead of layered folders?** Changes stay local, boundaries are
@@ -139,3 +248,21 @@ no running Postgres/Redis and never calls an LLM. The test environment is pinned
    traffic to me right now. Mixing them causes restart storms during a DB outage.
 4. **Why validate env at startup?** Fail fast with a clear message instead of failing on the
    first real request; also gives a typed config object.
+5. **How do you stop one tenant reading another tenant's data?** The tenant comes only from
+   the API key, every query filters by `org_id`, and composite foreign keys make the
+   database reject cross-tenant rows on the document/chunk path. Tests cover both the API
+   (404 for another org's id) and the database (insert rejected).
+6. **Why not use an `x-org-id` header?** It identifies a tenant but doesn't authenticate
+   it, so anyone could forge it. An API key does both.
+7. **Why SHA-256 for API keys but not for passwords?** Passwords are short and guessable, so
+   they need a slow hash (bcrypt/argon2). API keys are 192 random bits; brute-forcing them is
+   impossible even with a fast hash, and a fast hash keeps per-request auth cheap.
+8. **How do you avoid duplicate names under concurrency?** A unique constraint in the
+   database, with the `23505` error mapped to 409. Checking first and then inserting has a
+   race window.
+9. **How does prompt versioning work?** Append-only versions, a partial unique index for
+   "one active", a row lock against concurrent updates, and rollback by re-activating an
+   old version in one transaction.
+10. **Why PGlite in tests instead of mocking the database?** Mocks can't catch a wrong
+    `WHERE`, a missing constraint or a migration error. PGlite runs the real Postgres engine
+    in-process, so the tests are realistic and still need no Docker.
