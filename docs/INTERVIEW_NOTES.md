@@ -738,6 +738,24 @@ by the API at `/`:
 - **Tested** in a simulated browser (happy-dom) against a fake API: rendering of tool steps
   and sources, streaming, escalation status, document statuses.
 
+## Deployment
+
+- **Docker, two stages:** the first stage compiles TypeScript with dev dependencies; the final
+  image has only runtime dependencies, the compiled code and the web console, runs as the
+  unprivileged `node` user, and has a health check. Debian slim rather than Alpine, because the
+  PDF parser's native canvas module is simplest on glibc.
+- **Migrations on start** (`start:prod`) with Drizzle's runtime migrator, not drizzle-kit
+  (a dev tool, absent from the image). Already-applied migrations are recorded in the database,
+  so running it on every start is safe. The build copies the SQL files into `dist/`.
+- **One image, two roles:** `node dist/server.js` (API) and `node dist/worker.js` (worker),
+  scaled independently. On free single-service hosting, `RUN_WORKER_IN_API=true` starts the
+  worker inside the API process: same code, same graceful shutdown (running jobs finish first).
+- **`trust proxy`** is set because a platform's load balancer sits in front, so logs show the
+  real client address.
+- **Free stack:** Render (app) + Neon (Postgres with pgvector) + Redis Cloud. Limits: the app
+  sleeps when idle, and the container disk is temporary (chunks are in Postgres, so chat and
+  search survive restarts; S3 behind `FileStorage` would fix file persistence).
+
 ## What the first live run taught me
 
 The test suite fakes the LLM and the embeddings, so some problems only showed up against the

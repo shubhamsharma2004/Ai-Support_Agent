@@ -88,6 +88,7 @@ console into `.env`.
 | `MEMORY_WINDOW_MESSAGES`, `SUMMARY_TRIGGER_MESSAGES` | no | 12 and 24 |
 | `CHAT_RATE_LIMIT_PER_CONVERSATION`, `CHAT_RATE_LIMIT_PER_ORG` | no | 10 and 120 messages per minute |
 | `UPLOAD_DIR`, `MAX_UPLOAD_MB`, `INGESTION_CONCURRENCY`, `EMBEDDING_BATCH_SIZE` | no | Uploads and worker tuning |
+| `RUN_WORKER_IN_API` | no | `true` runs the ingestion worker inside the API process (single-service hosting) |
 
 To use a local embedding model instead of Gemini: run Ollama with `nomic-embed-text` (768
 dimensions) and set `EMBEDDING_PROVIDER=ollama`, `EMBEDDING_BASE_URL=http://localhost:11434/v1`,
@@ -191,12 +192,55 @@ curl -s -X POST $API/api/v1/admin/organizations -H "x-admin-key: $ADMIN_API_KEY"
   -H "content-type: application/json" -d '{"name": "My Shop"}' | jq
 ```
 
+## Deployment
+
+The repository is ready for container hosting: a two-stage [Dockerfile](Dockerfile) (runtime
+dependencies only, non-root user, health check), migrations applied automatically on start
+(`npm run start:prod`), and a [render.yaml](render.yaml) blueprint for Render's free tier.
+
+**Free setup used for the demo:** Neon (Postgres + pgvector), Redis Cloud (30 MB free) and
+Render (one free web service). Free hosting gives one process, so the ingestion worker runs
+inside the API process (`RUN_WORKER_IN_API=true`); with more budget, run the same image
+twice, the second time with `node dist/worker.js`, and scale them separately.
+
+1. Create the Neon database and Redis Cloud database and note their URLs.
+2. Push the repository to GitHub.
+3. In Render: **New -> Blueprint**, pick the repository. Render reads `render.yaml` and asks
+   for the secret values: `DATABASE_URL`, `REDIS_URL`, `ADMIN_API_KEY`, `LLM_API_KEY`,
+   `LLM_MODEL` and, optionally, the Groq fallback (`FALLBACK_LLM_API_KEY`, `FALLBACK_LLM_MODEL`).
+4. Deploy. Render builds the image, runs migrations on start and checks `/health`.
+5. Load demo data once from your machine, pointed at the same database:
+   `npm run db:seed` with `DATABASE_URL`/`REDIS_URL` set to the cloud values (the deployed
+   worker then ingests the sample documents).
+
+The public URL then serves the web console at `/`, Swagger at `/docs`, and the API.
+
+Any other container host works the same way:
+
+```bash
+docker build -t ai-support-agent .
+docker run --env-file .env -e NODE_ENV=production -e RUN_WORKER_IN_API=true -p 3000:3000 ai-support-agent
+```
+
+**Things to know about free hosting:**
+
+- Render's free service sleeps after ~15 minutes without traffic; the first request then takes
+  up to a minute. Neon's free database also pauses when idle.
+- The container disk is temporary. Chunks and embeddings live in Postgres, so search and chat
+  are unaffected by a restart, but reindexing a document uploaded before the restart needs the
+  file uploaded again. For production, use object storage (S3 or similar) behind the existing
+  `FileStorage` interface.
+- The demo API keys are public in this README, so anyone with the URL can chat as the demo
+  shops. Rate limits (per conversation and per organization) cap the LLM usage. For a real
+  deployment, create organizations through the admin API instead of seeding demo data.
+
 ## Scripts
 
 | Script | What it does |
 | --- | --- |
 | `npm run dev` / `npm run dev:worker` | API / ingestion worker with hot reload |
 | `npm run build`, `npm start`, `npm run start:worker` | Compile to `dist/` and run the API / worker |
+| `npm run start:prod` | Apply pending migrations, then start the API (used by the Docker image) |
 | `npm test` | All tests (no LLM calls, no Docker needed) |
 | `npm run typecheck` | Strict type check, including tests and scripts |
 | `npm run db:generate` / `npm run db:migrate` | Create / apply Drizzle migrations |
