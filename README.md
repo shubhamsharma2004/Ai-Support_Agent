@@ -1,4 +1,4 @@
-# AI Customer Support Agent (multi-tenant)
+# AI Customer Support Agent 
 
 ## Project overview
 
