@@ -90,6 +90,7 @@ const fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
   }
   if (route.startsWith('GET /api/v1/conversations?')) return fakeResponse({ items: [conversation] });
   if (route === 'GET /api/v1/conversations/conv-1') return fakeResponse(conversation);
+  if (route === 'DELETE /api/v1/conversations/conv-1') return { ok: true, status: 204, json: async () => null, body: null };
   if (route === 'POST /api/v1/conversations/conv-1/messages/stream') {
     return streamResponse(
       sse([
@@ -264,6 +265,19 @@ describe('web console', () => {
       currency: 'INR',
       items: [{ name: 'Smart TV 55 inch', quantity: 1, unitPriceCents: 4_299_900 }],
     });
+  });
+
+  it('deletes a conversation after confirmation', async () => {
+    location.hash = '#chat';
+    const deleteButton = await waitFor(() =>
+      [...document.querySelectorAll<HTMLButtonElement>('#chat-header button')].find((b) => b.textContent === 'Delete'),
+    );
+    vi.stubGlobal('confirm', () => true);
+    deleteButton.click();
+
+    await waitFor(() => requests.some((r) => r.method === 'DELETE' && r.url === '/api/v1/conversations/conv-1'));
+    vi.unstubAllGlobals();
+    vi.stubGlobal('fetch', fetchMock);
   });
 
   it('remembers a pasted organization key by name in the picker', async () => {

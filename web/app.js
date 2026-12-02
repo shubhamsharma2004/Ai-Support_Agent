@@ -550,7 +550,17 @@ function renderChatHeader(conversation) {
     conversation.status === 'closed'
       ? el('button', { onclick: () => setConversationStatus(conversation.id, 'open') }, 'Reopen')
       : el('button', { onclick: () => setConversationStatus(conversation.id, 'closed') }, 'Close'),
+    el('button', { class: 'danger', onclick: () => deleteConversation(conversation.id) }, 'Delete'),
   );
+}
+
+async function deleteConversation(conversationId) {
+  if (!confirm('Delete this conversation and all its messages? Tickets created from it are kept.')) return;
+  await api(`/api/v1/conversations/${conversationId}`, { method: 'DELETE' });
+  toast('Conversation deleted');
+  state.conversationId = null;
+  await loadConversations();
+  await openConversation(state.conversations[0]?.id ?? null);
 }
 
 async function setConversationStatus(conversationId, status) {
@@ -1225,7 +1235,7 @@ async function loadTickets() {
       ? tableWrap(el(
           'table',
           {},
-          el('thead', {}, el('tr', {}, ['Reference', 'Kind', 'Subject', 'Customer', 'Priority', 'Status', 'Created'].map((h) => el('th', {}, h)))),
+          el('thead', {}, el('tr', {}, ['Reference', 'Kind', 'Subject', 'Customer', 'Priority', 'Status', 'Created', ''].map((h) => el('th', {}, h)))),
           el(
             'tbody',
             {},
@@ -1248,12 +1258,20 @@ async function loadTickets() {
                   ),
                 ),
                 el('td', { class: 'small muted' }, formatDate(ticket.createdAt)),
+                el('td', {}, el('button', { class: 'danger', onclick: () => deleteTicket(ticket) }, 'Delete')),
               ),
             ),
           ),
         ))
       : el('p', { class: 'empty' }, 'No tickets. Ask the agent to report a problem or talk to a human.'),
   );
+}
+
+async function deleteTicket(ticket) {
+  if (!confirm(`Delete ticket ${ticketReference(ticket.id)} (${ticket.subject})?`)) return;
+  await api(`/api/v1/tickets/${ticket.id}`, { method: 'DELETE' });
+  toast(`Ticket ${ticketReference(ticket.id)} deleted`);
+  await loadTickets();
 }
 
 async function updateTicket(ticketId, status) {
