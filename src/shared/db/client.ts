@@ -20,6 +20,9 @@ pool.on('error', (err) => logger.error({ err }, 'idle postgres client error'));
 
 export const db = drizzle({ client: pool, schema });
 export type Db = typeof db;
+export type DbTransaction = Parameters<Parameters<Db['transaction']>[0]>[0];
+/** Repositories accept either, so a service can run several of them in one transaction. */
+export type DbExecutor = Db | DbTransaction;
 
 export async function pingDb(): Promise<void> {
   await pool.query('select 1');
