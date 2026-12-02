@@ -756,6 +756,24 @@ by the API at `/`:
   sleeps when idle, and the container disk is temporary (chunks are in Postgres, so chat and
   search survive restarts; S3 behind `FileStorage` would fix file persistence).
 
+## Performance: what made pages slow, and the fixes
+
+Running locally in India against a database in Ohio, `/health` (no database) answered in
+34 ms but API calls took 0.7–1.8 s: each database round trip costs ~300 ms, every request
+first authenticated its API key with a query, and a page made 2–4 requests.
+
+- **Cache API key lookups in memory** (30 s, keyed by the key's hash; failed lookups are not
+  cached). One round trip less per request: `/organization` went from ~1,750 ms to ~310 ms.
+- **Cache read-mostly data in the browser's sessionStorage** (2 minutes, per tab, per
+  organization): organization, customers, knowledge base list, prompts. Live data (document
+  status, conversations, tickets, usage) is never cached. Changes made in the console clear
+  the related cache entries.
+- **Immediate "Loading..." on navigation** so the page never looks frozen, and independent
+  requests run in parallel.
+- **Put the app next to the database.** In production the app and the database sit in the
+  same region (`region: ohio` in `render.yaml`, Neon in us-east-2), so round trips take a few
+  milliseconds. Latency between services usually matters more than code speed.
+
 ## What the first live run taught me
 
 The test suite fakes the LLM and the embeddings, so some problems only showed up against the

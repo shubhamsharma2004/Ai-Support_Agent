@@ -6,6 +6,9 @@ services:
     name: ai-support-agent
     runtime: docker
     plan: free
+    # Same area as the database (Neon us-east-2) and Redis (us-east-1): every request makes
+    # database round trips, so app-to-database distance dominates response time.
+    region: ohio
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
