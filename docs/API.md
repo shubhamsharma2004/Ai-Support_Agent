@@ -251,12 +251,35 @@ passes the threshold: `{ "found": false, "chunks": [] }`.
 
 ---
 
-## Customers (mock shop data)
+## Customers and orders (mock shop data)
 
 ### `GET /api/v1/customers?email=alex.morgan@example.com`
 ```json
 { "items": [{ "id": "7e2b…", "name": "Alex Morgan", "email": "alex.morgan@example.com", "phone": "+1-555-0101", "createdAt": "…" }] }
 ```
+
+### `POST /api/v1/customers`
+Adds a customer. The email is stored lower-cased and must be unique within the organization (`409` otherwise).
+```json
+{ "name": "Rohan Mehta", "email": "rohan.mehta@example.com", "phone": "+91-98200-00001" }
+```
+
+### `POST /api/v1/customers/:customerId/orders`
+Adds an order; the total is computed from the items. Prices are integer minor units
+(cents/paise). Order numbers are upper-cased and unique per organization.
+```json
+{
+  "orderNumber": "GE-5001",
+  "status": "shipped",
+  "currency": "INR",
+  "items": [{ "name": "Smart TV 55 inch", "quantity": 1, "unitPriceCents": 4299900 }],
+  "carrier": "Delhivery",
+  "trackingNumber": "DLV123456789",
+  "estimatedDelivery": "2026-12-20"
+}
+```
+`201` returns the order with `"totalCents": 4299900`. The agent's `get_order_status` tool can
+look it up straight away (shown to the customer as `₹42,999.00`).
 
 ### `GET /api/v1/customers/:customerId`
 The customer with their orders:

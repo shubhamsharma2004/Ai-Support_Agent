@@ -64,6 +64,7 @@ HTML/CSS/JavaScript in `web/`, no build step). Pick a demo organization at the t
 | Page | What you can do |
 | --- | --- |
 | Chat | Pick a customer, chat as them with streaming replies; see which tools the agent used, the sources it cited, and when it escalates |
+| Customers | Add customers and give them orders (any currency, e.g. INR), so the agent's order and customer tools have data; "Chat as" a customer |
 | Knowledge base | Upload PDF/TXT (drag and drop), watch `pending -> processing -> ready`, view a document (its chunks as the agent sees them, or the original file), delete or reindex, and test retrieval with similarity scores |
 | Tickets | Tickets and escalations created by the agent; change their status |
 | Settings | Edit and version the system prompt, see token usage, create a new organization with the admin key |
