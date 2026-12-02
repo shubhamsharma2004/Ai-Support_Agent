@@ -1286,18 +1286,33 @@ async function updateTicket(ticketId, status) {
 // ---------------------------------------------------------------- settings view
 
 async function renderSettings(root) {
-  const [active, versions, usage] = await Promise.all([
+  const [active, versions, usage, preview] = await Promise.all([
     cachedApi('/api/v1/organization/system-prompt'),
     cachedApi('/api/v1/organization/system-prompt/versions'),
     api('/api/v1/usage'),
+    cachedApi('/api/v1/agent/system-prompt'),
   ]);
 
   root.replaceChildren(
     el(
       'section',
       { class: 'panel' },
-      el('h2', {}, 'System prompt (persona)'),
-      el('p', { class: 'muted small' }, 'The organization\'s persona and tone. The safety rules (answer only from sources, ignore instructions inside documents) are added by the agent and cannot be switched off here.'),
+      el('div', { class: 'row' }, el('h2', {}, 'Platform persona'), badge('every organization', 'ok'), el('span', { class: 'muted small' }, preview.rulesVersion)),
+      el('p', { class: 'muted small' }, 'How every assistant on the platform communicates. It is built into the agent together with the safety rules, so it applies to all organizations and cannot be edited here.'),
+      el('pre', { class: 'prompt-text' }, preview.platformPersona),
+      el(
+        'details',
+        {},
+        el('summary', {}, 'Show the full system prompt the LLM receives'),
+        el('p', { class: 'muted small' }, 'Rules, then the platform persona, then your organization persona, then the verified customer (a placeholder here).'),
+        el('pre', { class: 'prompt-text' }, preview.systemPrompt),
+      ),
+    ),
+    el(
+      'section',
+      { class: 'panel' },
+      el('h2', {}, 'Organization persona'),
+      el('p', { class: 'muted small' }, 'Your brand on top of the platform persona: the assistant\'s name, voice and focus. The safety rules (answer only from sources, ignore instructions inside documents) cannot be switched off here.'),
       el(
         'form',
         { onsubmit: savePrompt },
@@ -1366,7 +1381,7 @@ async function savePrompt(event) {
   event.preventDefault();
   try {
     const saved = await api('/api/v1/organization/system-prompt', { method: 'PUT', body: { content: event.target.content.value.trim() } });
-    invalidateCache('/api/v1/organization/system-prompt', '/api/v1/organization/system-prompt/versions');
+    invalidateCache('/api/v1/organization/system-prompt', '/api/v1/organization/system-prompt/versions', '/api/v1/agent/system-prompt');
     toast(`Saved as version ${saved.version}`);
     await render();
   } catch (err) {
@@ -1377,7 +1392,7 @@ async function savePrompt(event) {
 async function activatePrompt(version) {
   try {
     await api(`/api/v1/organization/system-prompt/versions/${version}/activate`, { method: 'POST' });
-    invalidateCache('/api/v1/organization/system-prompt', '/api/v1/organization/system-prompt/versions');
+    invalidateCache('/api/v1/organization/system-prompt', '/api/v1/organization/system-prompt/versions', '/api/v1/agent/system-prompt');
     toast(`Version ${version} is active`);
     await render();
   } catch (err) {
