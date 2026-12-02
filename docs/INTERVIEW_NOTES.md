@@ -11,7 +11,10 @@ I update this file at the end of every phase.
 | 4. LLM client + retrieval | Done |
 | 5. Tools + agent loop | Done |
 | 6. Conversations, memory, rate limiting, usage | Done |
-| 7. Tests, docs, bonus | Pending |
+| 7. Tests, docs, bonus | Done |
+
+Related docs: [ARCHITECTURE.md](ARCHITECTURE.md) (diagrams and strategies) and
+[API.md](API.md) (every endpoint with examples).
 
 ---
 
@@ -660,48 +663,173 @@ them.
 
 ---
 
-## Likely interview questions (growing list)
+## 7. Tests, docs and bonus features (Phase 7)
 
-1. **Why feature-based instead of layered folders?** Changes stay local, boundaries are
-   explicit (features talk via services only), and tenant-scoping rules live in one
-   repository per table.
-2. **What happens when a controller throws?** Express 5 passes it to the central error
-   handler, which maps `AppError`s to their status/code and everything else to a generic 500
-   while logging the full stack with the request id.
-3. **Liveness vs readiness?** Liveness = restart me if I'm stuck; readiness = don't route
-   traffic to me right now. Mixing them causes restart storms during a DB outage.
-4. **Why validate env at startup?** Fail fast with a clear message instead of failing on the
-   first real request; also gives a typed config object.
-5. **How do you stop one tenant reading another tenant's data?** The tenant comes only from
-   the API key, every query filters by `org_id`, and composite foreign keys make the
-   database reject cross-tenant rows on the document/chunk path. Tests cover both the API
-   (404 for another org's id) and the database (insert rejected).
-6. **Why not use an `x-org-id` header?** It identifies a tenant but doesn't authenticate
-   it, so anyone could forge it. An API key does both.
-7. **Why SHA-256 for API keys but not for passwords?** Passwords are short and guessable, so
-   they need a slow hash (bcrypt/argon2). API keys are 192 random bits; brute-forcing them is
-   impossible even with a fast hash, and a fast hash keeps per-request auth cheap.
-8. **How do you avoid duplicate names under concurrency?** A unique constraint in the
-   database, with the `23505` error mapped to 409. Checking first and then inserting has a
-   race window.
-9. **How does prompt versioning work?** Append-only versions, a partial unique index for
-   "one active", a row lock against concurrent updates, and rollback by re-activating an
-   old version in one transaction.
-10. **Why PGlite in tests instead of mocking the database?** Mocks can't catch a wrong
-    `WHERE`, a missing constraint or a migration error. PGlite runs the real Postgres engine
-    in-process, so the tests are realistic and still need no Docker.
-11. **What happens if the worker crashes halfway through a document?** BullMQ notices the
-    job stalled and hands it to a worker again. Because chunks are replaced in one transaction,
-    the half-finished attempt left nothing behind and the re-run produces exactly one set of chunks.
-12. **How do you stop the same document being processed twice?** `jobId = documentId` in
-    the queue, a content-hash unique constraint at upload, and delete-then-insert of chunks in
-    one transaction at the end.
-13. **Why ~800-token chunks with 100 overlap?** One topic per chunk gives focused embeddings
-    and precise citations; overlap keeps facts that sit on a boundary intact. Cuts happen only
-    between sentences.
-14. **Which errors do you retry?** 429, timeouts, 5xx and network errors, with exponential
-    backoff and jitter (and `Retry-After` when sent). Not 400/401/404 or a corrupt file: those
-    fail the same way every time, so the job fails at once with a clear reason.
-15. **Why return 202 for an upload?** The file is safely stored, but the useful work
-    (extract, embed) happens later in the worker. 202 means "accepted, not finished"; the
-    client polls the document's status.
+### Testing strategy
+
+| Level | What | Examples |
+| --- | --- | --- |
+| Unit | Pure logic, no I/O | chunker, text cleanup, retry/backoff, idempotency keys, prompt builder, guardrails, memory window, eval metrics |
+| HTTP + real SQL | Express app with Supertest, Postgres via PGlite with the real migrations | every feature's routes, tenant isolation, validation, rate limits, streaming |
+| Integration | The whole path with only the outside world faked | upload -> queue -> ingestion processor -> chat -> agent -> search -> cited reply, and the other org finding nothing |
+
+- **The LLM is always faked** (`ScriptedLlm` returns pre-written responses and records what
+  it was sent), so tests cost no API quota and are deterministic. The real HTTP layer of the
+  LLM client is tested with a fake `fetch` (retries, fallback, streaming chunks, tool-call fragments).
+- **Embeddings are faked** with feature hashing (each word -> one vector slot), so texts that
+  share words really are similar and retrieval ranking can be tested meaningfully.
+- **Docs are tested**: every endpoint in the API catalog must be routed, and the committed
+  Postman collection must match what the generator produces.
+
+### Streaming (Server-Sent Events)
+
+`POST /conversations/:id/messages/stream` sends `tool_call` / `tool_result` events while tools
+run, `delta` events with text as the model generates it, then `done` with the same body as
+the normal endpoint. Points worth knowing:
+
+- Errors that can be known up front (404, 409 closed, 429) are returned as normal JSON before
+  the stream opens; after that, failures become an `error` event.
+- Tool calls also arrive in fragments when streaming (the name first, then the arguments JSON
+  in pieces); the client reassembles them by index.
+- **Fallback only before the first text piece.** Once the customer has seen half an answer,
+  switching provider would produce a mixed reply, so a mid-stream failure becomes an error.
+- If a provider doesn't report token usage while streaming, it is estimated (~4 characters
+  per token) so usage tracking never silently shows zero.
+
+### Retrieval evaluation
+
+`npm run eval:retrieval [threshold]` runs a labelled question set
+(`scripts/eval/retrieval-cases.json`) against the seeded documents and reports:
+
+- **hit rate**: share of answerable questions whose source document is retrieved;
+- **MRR** (mean reciprocal rank): 1.0 when the right document is always ranked first;
+- **rejection rate**: share of unanswerable questions ("capital of France?", or another
+  tenant's topic) that correctly return nothing.
+
+Each question is searched once at threshold 0 and then scored at the chosen threshold, so it
+shows directly whether `RETRIEVAL_MIN_SCORE` is too strict (misses) or too loose (lets junk
+through).
+
+### API documentation
+
+One catalog (`src/docs/api-catalog.ts`) lists every endpoint and points at the **same Zod
+schemas the routes validate with**. The Swagger UI (`/docs`) and the Postman collection are
+generated from it, so the documentation can't drift from what the API accepts.
+
+---
+
+## Trade-offs I made
+
+| Decision | Why | Cost |
+| --- | --- | --- |
+| No LangChain / LlamaIndex | Every step (chunking, retrieval, agent loop, tool calling) is visible and explainable | More code to own |
+| pgvector instead of a vector database | One system for data, vectors, filters and transactions; tenant filter in the same SQL | Very large corpora would need tuning or a dedicated store |
+| Shared tables with `org_id` | Simple, cheap, easy migrations | Isolation depends on discipline; mitigated by layers, composite FKs and tests |
+| Characters / 4 token estimate | No tokenizer dependency for a model we don't run | Chunk sizes are approximate |
+| Fixed-window rate limit | Two Redis commands | Bursts at window edges |
+| Fail open on Redis | Support stays available | Rate limits and cache briefly off |
+| Summary memory | Bounded prompt size | Summaries can lose detail; the full history stays in the DB |
+| Local disk for files | Zero setup | Not shared between machines; S3 behind the same interface in production |
+
+## What I would improve for production
+
+- **Security:** per-key scopes and rotation, end-user authentication for the chat widget (the
+  customer is currently chosen by the tenant's backend), Postgres row-level security as one more
+  layer, virus scanning of uploads.
+- **Retrieval quality:** hybrid search (keyword BM25 + vectors) and a re-ranker; metadata
+  filters; a larger evaluation set run in CI; pgvector iterative index scans for filtered HNSW.
+- **Answer quality:** an evaluation suite for full conversations (LLM-as-judge for grounding),
+  a check that every citation was really in the context, and feedback buttons stored per message.
+- **Reliability:** a per-conversation lock, outbox/dead-letter handling for failed jobs,
+  circuit breakers per LLM provider, OCR for scanned PDFs.
+- **Operations:** OpenTelemetry traces across API -> worker -> LLM, metrics (latency,
+  tokens, tool error rates per tenant), per-tenant quotas and billing from the usage data.
+- **Scale:** S3 for files, multiple workers, read replicas, and partitioning chunks by tenant
+  if one table grows very large.
+
+---
+
+## Top 15 interview questions
+
+1. **How does RAG work in this project?** Documents are split into sentence-aware ~800-token
+   chunks, embedded and stored in pgvector. A question is embedded with the same model; a cosine
+   search inside the tenant's chunks (HNSW index) returns the closest ones above a similarity
+   threshold; those go to the LLM as data with a rule to answer only from them, and the answer
+   cites the documents.
+2. **How does tool calling work?** We send tool names, descriptions and JSON Schemas (generated
+   from Zod). The model answers with `tool_calls` instead of text; we validate the arguments with
+   the same Zod schema, run the function, append the result as a `tool` message linked by
+   `tool_call_id`, and call the model again until it answers in text.
+3. **How does the agent decide between answering, searching, calling a tool, clarifying and
+   escalating?** The model decides, guided by numbered system prompt rules and tool
+   descriptions. My code has no if/else routing; it only executes what the model asks for and
+   caps the loop at 5 LLM calls.
+4. **How do you prevent hallucination?** A similarity threshold (weak matches never reach the
+   model), an explicit `found: false` result, a rule to answer only from sources with "I don't
+   know" allowed, facts like orders and tickets coming from tools, and citations so answers can
+   be checked.
+5. **How do you defend against prompt injection?** Rules come before the tenant persona and
+   say they win; retrieved text is wrapped in `<document>` tags declared as data, with any such
+   tags inside neutralised; tools are scoped by the platform to the verified customer, so even a
+   hijacked model can't reach other customers' data; suspicious messages are logged and followed
+   by a reminder.
+6. **How is one tenant isolated from another?** The org comes only from the API key; every query
+   and the vector search filter by `org_id`; tool context comes from the request, not the LLM;
+   composite foreign keys reject cross-tenant rows. Tests prove org B can't retrieve org A's chunks.
+7. **How do you avoid duplicate tickets?** An idempotency key (conversation + tool + normalized
+   args) is claimed in `tool_executions` (unique constraint) *before* the side effect runs; a
+   repeat gets the stored result. Escalations are also limited to one open per conversation.
+8. **How do you avoid duplicate processing in the queue?** `jobId = documentId`, a content-hash
+   unique constraint at upload, and chunks replaced in one transaction so re-runs are idempotent.
+9. **How does conversation memory work?** Full history in Postgres; the LLM gets a rolling
+   summary plus the recent messages. Past the trigger, older messages are summarized by the LLM.
+   The window always starts at a user message so tool calls and results stay paired.
+10. **What happens when Gemini is rate-limited or down?** Retry with exponential backoff and
+    jitter, honouring `Retry-After`; then the same request goes to Groq; if all fail, a safe 502.
+    Nothing is stored, so the client can resend.
+11. **Why not LangChain?** For a system I must explain and debug, writing the ~200 lines of
+    loop, chunking and retrieval myself makes every behaviour visible and testable; the
+    framework would hide the parts the interview is about.
+12. **Why pgvector instead of Pinecone or another vector database?** The tenant filter,
+    the join to document names, and transactional chunk replacement all happen in one SQL
+    database that's free and already required.
+13. **How do you test an LLM application without calling the LLM?** A scripted fake LLM for the
+    agent and chat flows, a fake `fetch` for the real client's retry/fallback/streaming, a
+    feature-hashing fake embedder for retrieval, and PGlite for real SQL.
+14. **How do you rate-limit, and what if Redis is down?** Fixed-window counters in Redis per
+    conversation and per org, with standard headers and `Retry-After`; it fails open, because
+    for support chat availability matters more than a brief gap in limits.
+15. **How would you scale this?** Stateless API instances behind a load balancer, more workers
+    for ingestion, Redis shared for limits and queue, S3 for files, read replicas, and partitioned
+    chunk tables or a dedicated vector store if one tenant's corpus gets very large.
+
+## More questions
+
+16. **Why feature-based instead of layered folders?** Changes stay local, boundaries are
+    explicit (features talk via services only), and tenant-scoping rules live in one
+    repository per table.
+17. **Liveness vs readiness?** Liveness = restart me if I'm stuck; readiness = don't route
+    traffic to me right now. Mixing them causes restart storms during a DB outage.
+18. **Why not an `x-org-id` header?** It identifies a tenant but doesn't authenticate it, so
+    anyone could forge it. An API key does both.
+19. **Why SHA-256 for API keys but not for passwords?** Passwords are short and guessable, so
+    they need a slow hash; API keys are 192 random bits, so a fast hash is safe and keeps
+    per-request auth cheap.
+20. **How do you avoid duplicate names under concurrency?** A unique constraint, with Postgres
+    error `23505` mapped to 409; "check then insert" has a race window.
+21. **How does prompt versioning work?** Append-only versions, a partial unique index for "one
+    active", a row lock against concurrent updates, rollback by re-activating an old version,
+    and each assistant message stores the version that produced it.
+22. **What happens if the worker crashes halfway through a document?** BullMQ re-delivers the
+    stalled job; the half-finished attempt wrote nothing (one transaction at the end), so the
+    re-run produces exactly one set of chunks.
+23. **Why ~800-token chunks with 100 overlap?** One topic per chunk gives focused embeddings and
+    precise citations; overlap keeps boundary facts intact; cuts happen only between sentences.
+24. **Which errors do you retry?** 429, timeouts, 5xx and network errors with backoff; not
+    400/401/404 or a corrupt file, which fail the same way every time.
+25. **Why return 202 for an upload?** The file is stored but processing happens later in the
+    worker; the client polls the document's status.
+26. **Why does streaming only fall back before the first token?** After text has been shown,
+    switching provider would produce a reply stitched from two models.
+27. **How do you know the retrieval threshold is right?** The eval script reports hit rate, MRR
+    and rejection rate for a labelled question set at any threshold.

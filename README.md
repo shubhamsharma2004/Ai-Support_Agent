@@ -1,151 +1,227 @@
 # AI Customer Support Agent (multi-tenant)
 
-A multi-tenant customer support agent: each organization uploads its own knowledge base
-(PDF/TXT), and customers chat with an LLM agent that answers from that knowledge base,
-looks up orders, opens tickets and escalates to a human, all through function calling.
+A multi-tenant customer support agent. Each organization uploads its own knowledge base
+(PDF/TXT), and its customers chat with an LLM agent that:
 
-> Work in progress. I am building this in phases; this README grows with each phase.
-> Design notes: [docs/INTERVIEW_NOTES.md](docs/INTERVIEW_NOTES.md).
+- answers questions **only from that organization's documents** (RAG with citations),
+- looks up the customer's **orders**, opens **support tickets** and **escalates to a human**,
+  all chosen by the LLM through **function calling**,
+- remembers the conversation (recent messages + a rolling summary).
+
+I built the RAG pipeline, chunking, agent loop and tool calling myself, without LangChain or
+LlamaIndex, so every step is visible, testable and explainable.
+
+**Docs:** [Architecture](docs/ARCHITECTURE.md) (diagrams, strategies) ·
+[API reference](docs/API.md) · [Interview notes](docs/INTERVIEW_NOTES.md) (design decisions in
+plain language) · Swagger UI at `/docs` · [Postman collection](docs/postman_collection.json)
+
+## Features
+
+| Area | What it does |
+| --- | --- |
+| Multi-tenancy | Org API keys (hashed), `org_id` on every table, tenant-scoped queries and vector search, composite FKs, isolation tests |
+| Documents | PDF/TXT upload with type sniffing, size limit, duplicate detection; status `pending -> processing -> ready/failed`; delete and reindex |
+| Ingestion | BullMQ worker: extract -> clean -> sentence-aware chunks (~800 tokens, 100 overlap) -> batch embeddings -> atomic chunk replacement; 3 attempts with backoff |
+| Retrieval | pgvector cosine search (HNSW), similarity threshold, top-k, "no relevant info" result, citations, Redis cache for query embeddings |
+| Agent | Tool-calling loop (max 5 LLM calls), per-org versioned persona, fixed safety rules, prompt-injection defences |
+| Tools | `search_knowledge_base`, `get_customer_details`, `get_order_status`, `create_support_ticket`, `escalate_to_human`; Zod-validated; side effects idempotent |
+| Conversations | Full history in Postgres, window + summary memory, SSE streaming, rate limits, token usage per message |
+| Reliability | Retry with backoff + jitter, Gemini -> Groq fallback, consistent error JSON, request ids, graceful shutdown |
 
 ## Stack
 
-Node.js 22+, TypeScript (strict), Express 5, PostgreSQL 16 + pgvector, Drizzle ORM,
-Redis 7 + BullMQ, Zod, pino, Vitest + Supertest. LLM: Gemini (OpenAI-compatible endpoint)
-with Groq as a fallback provider. No LangChain/LlamaIndex: RAG, chunking and the agent
-loop are implemented directly.
+Node.js 22+, TypeScript (strict), Express 5, PostgreSQL 16 + pgvector, Drizzle ORM +
+drizzle-kit, Redis 7 + BullMQ, Zod, pino, pdf-parse, Vitest + Supertest (+ PGlite for an
+in-process Postgres in tests). LLM: Google Gemini through its OpenAI-compatible endpoint with
+the official `openai` SDK; Groq as fallback. Everything runs on free tiers.
 
 ## Prerequisites
 
 - Node.js 22.12 or newer (see `.nvmrc`)
-- Docker Desktop (for Postgres + Redis)
-- A free Gemini API key from Google AI Studio (Groq key optional)
+- Docker Desktop (Postgres + Redis)
+- A free Gemini API key from Google AI Studio; a Groq key is optional (fallback)
 
 ## Setup
 
 ```bash
 npm install
-cp .env.example .env        # then fill in ADMIN_API_KEY, LLM_API_KEY, LLM_MODEL, EMBEDDING_MODEL
+cp .env.example .env        # fill in ADMIN_API_KEY, LLM_API_KEY, LLM_MODEL, EMBEDDING_MODEL (see below)
 docker compose up -d        # Postgres (pgvector) on 5432, Redis on 6379
 npm run db:migrate          # create the tables
-npm run db:seed             # 2 demo orgs with customers, orders and sample documents (re-runnable)
-npm run dev                 # API on http://localhost:3000
-npm run dev:worker          # in a second terminal: ingests uploaded documents
+npm run dev                 # terminal 1: API on http://localhost:3000
+npm run dev:worker          # terminal 2: ingestion worker
+npm run db:seed             # demo orgs, customers, orders and sample documents (re-runnable)
 ```
 
-The API and the worker are separate processes. The API stores an upload and queues it
-(Redis/BullMQ); the worker extracts the text, chunks it, embeds it and stores the chunks.
+`npm run db:seed` prints each demo organization's API key and knowledge base id. The worker
+must be running for the sample documents to become `ready`.
 
-`ADMIN_API_KEY` is any random string of 24+ characters, for example:
-`node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
+### Configuration
 
-Check it is running:
+Model names are never hardcoded: copy the exact model ids from Google AI Studio / the Groq
+console into `.env`.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `ADMIN_API_KEY` | yes | Secret for `/api/v1/admin/*` (24+ characters) |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | yes | Primary chat model (Gemini OpenAI-compatible endpoint) |
+| `FALLBACK_LLM_BASE_URL`, `FALLBACK_LLM_API_KEY`, `FALLBACK_LLM_MODEL` | no | Fallback chat model (Groq); all three or none |
+| `EMBEDDING_PROVIDER` | no | `gemini` (default) or `ollama` |
+| `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_API_KEY` | yes / yes / no | Embedding model; the key defaults to `LLM_API_KEY` |
+| `EMBEDDING_DIM` | no | 768; must match the `vector(768)` column |
+| `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | 5 and 0.6; tune the threshold with `npm run eval:retrieval` |
+| `MEMORY_WINDOW_MESSAGES`, `SUMMARY_TRIGGER_MESSAGES` | no | 12 and 24 |
+| `CHAT_RATE_LIMIT_PER_CONVERSATION`, `CHAT_RATE_LIMIT_PER_ORG` | no | 10 and 120 messages per minute |
+| `UPLOAD_DIR`, `MAX_UPLOAD_MB`, `INGESTION_CONCURRENCY`, `EMBEDDING_BATCH_SIZE` | no | Uploads and worker tuning |
+
+To use a local embedding model instead of Gemini: run Ollama with `nomic-embed-text` (768
+dimensions) and set `EMBEDDING_PROVIDER=ollama`, `EMBEDDING_BASE_URL=http://localhost:11434/v1`,
+`EMBEDDING_MODEL=nomic-embed-text`. Then reindex the documents.
+
+## Demo walkthrough
+
+The seed creates two shops with different policies, so you can see the answers change per
+tenant: **Acme Gadgets** (electronics, 30-day refunds) and **Evergreen Outfitters** (outdoor
+clothing, 60-day returns). Both have a customer `alex.morgan@example.com` and an order `ORD-1001`.
 
 ```bash
-curl http://localhost:3000/health         # liveness  -> 200 {"status":"ok"}
-curl http://localhost:3000/health/ready   # readiness -> 200 when Postgres and Redis are reachable, else 503
+API=http://localhost:3000
+ACME=sa_demo_acme_gadgets_local_dev_key
+EVERGREEN=sa_demo_evergreen_outfitters_local_dev_key
+# jq is only used to copy ids into variables; you can also paste them by hand.
+```
+
+**1. Check the documents were ingested** (status `ready`):
+
+```bash
+KB=$(curl -s -H "x-api-key: $ACME" $API/api/v1/knowledge-bases | jq -r '.items[0].id')
+curl -s -H "x-api-key: $ACME" "$API/api/v1/knowledge-bases/$KB/documents" | jq '.items[] | {filename, status, chunkCount}'
+```
+
+**2. Try retrieval on its own** (scores help tune `RETRIEVAL_MIN_SCORE`):
+
+```bash
+curl -s -X POST $API/api/v1/retrieval/search -H "x-api-key: $ACME" -H "content-type: application/json" \
+  -d '{"query": "Can I return an opened item?"}' | jq '.chunks[] | {documentName, score}'
+```
+
+**3. Start a conversation** for Alex:
+
+```bash
+ALEX=$(curl -s -H "x-api-key: $ACME" "$API/api/v1/customers?email=alex.morgan@example.com" | jq -r '.items[0].id')
+CONV=$(curl -s -X POST $API/api/v1/conversations -H "x-api-key: $ACME" -H "content-type: application/json" \
+  -d "{\"customerId\": \"$ALEX\"}" | jq -r .id)
+chat() { curl -s -X POST $API/api/v1/conversations/$CONV/messages -H "x-api-key: $ACME" \
+  -H "content-type: application/json" -d "{\"message\": \"$1\"}" | jq '{reply, citations, toolsUsed, escalated}'; }
+```
+
+**4. Ask a policy question.** The agent calls `search_knowledge_base` and cites the document:
+
+```bash
+chat "Can I return opened earbuds?"
+```
+
+**5. Ask about an order.** `get_order_status` with the verified customer's orders only:
+
+```bash
+chat "Where is my order ORD-1002?"
+```
+
+**6. Leave out a detail.** The agent asks a clarifying question:
+
+```bash
+chat "When will my order arrive?"
+```
+
+**7. Ask something the documents don't cover, or something off-topic.** It says it doesn't know, or declines:
+
+```bash
+chat "Do you sell gaming laptops with RTX graphics?"
+chat "Can you write me a poem about the sea?"
+```
+
+**8. Report a problem.** It collects details and creates a ticket with a reference:
+
+```bash
+chat "My Smart Watch from ORD-1002 arrived with a cracked screen, I want a replacement."
+```
+
+**9. Ask for a human.** It escalates and the conversation becomes `escalated`:
+
+```bash
+chat "This is taking too long, I want to talk to a real person."
+curl -s -H "x-api-key: $ACME" "$API/api/v1/tickets?conversationId=$CONV" | jq '.items[] | {kind, subject, priority, status}'
+```
+
+**10. Same question, other tenant.** Evergreen answers from its own policy (60 days), never Acme's:
+
+```bash
+curl -s -X POST $API/api/v1/retrieval/search -H "x-api-key: $EVERGREEN" -H "content-type: application/json" \
+  -d '{"query": "How many days do I have to return an item?"}' | jq '.chunks[] | {documentName, score}'
+```
+
+**11. Streaming, memory and usage:**
+
+```bash
+curl -N -X POST $API/api/v1/conversations/$CONV/messages/stream -H "x-api-key: $ACME" \
+  -H "content-type: application/json" -d '{"message": "And how long is the warranty on that watch?"}'
+curl -s -H "x-api-key: $ACME" $API/api/v1/conversations/$CONV | jq '{status, summary, messages: (.messages | length)}'
+curl -s -H "x-api-key: $ACME" $API/api/v1/usage | jq .totals
+```
+
+**12. Create your own tenant:**
+
+```bash
+curl -s -X POST $API/api/v1/admin/organizations -H "x-admin-key: $ADMIN_API_KEY" \
+  -H "content-type: application/json" -d '{"name": "My Shop"}' | jq
 ```
 
 ## Scripts
 
 | Script | What it does |
 | --- | --- |
-| `npm run dev` | API with hot reload (tsx) |
-| `npm run dev:worker` | Ingestion worker with hot reload |
-| `npm run build` / `npm start` / `npm run start:worker` | Compile to `dist/` and run the API / worker |
-| `npm run typecheck` | Strict type check, including tests |
-| `npm test` | Unit + HTTP tests (no LLM calls, no running infra needed) |
-| `npm run db:generate` / `npm run db:migrate` | Drizzle migrations |
+| `npm run dev` / `npm run dev:worker` | API / ingestion worker with hot reload |
+| `npm run build`, `npm start`, `npm run start:worker` | Compile to `dist/` and run the API / worker |
+| `npm test` | All tests (no LLM calls, no Docker needed) |
+| `npm run typecheck` | Strict type check, including tests and scripts |
+| `npm run db:generate` / `npm run db:migrate` | Create / apply Drizzle migrations |
 | `npm run db:seed` | Reset and recreate the demo organizations (refuses to run in production) |
+| `npm run eval:retrieval [threshold]` | Retrieval quality report: hit rate, MRR, rejection rate |
+| `npm run docs:postman` | Regenerate `docs/postman_collection.json` from the API catalog |
 
-## Authentication
-
-There are two kinds of callers:
-
-| Caller | Header | Used for |
-| --- | --- | --- |
-| Platform admin | `x-admin-key: <ADMIN_API_KEY>` | Creating and listing organizations |
-| Organization (tenant) | `x-api-key: <org API key>` | Everything else; all data is scoped to that organization |
-
-An organization's API key is returned once, when the organization is created. Only its
-SHA-256 hash is stored. The seed script creates two organizations with fixed demo keys
-(for local development only):
-
-| Organization | `x-api-key` |
-| --- | --- |
-| Acme Gadgets | `sa_demo_acme_gadgets_local_dev_key` |
-| Evergreen Outfitters | `sa_demo_evergreen_outfitters_local_dev_key` |
-
-## API so far
-
-| Method | Path | Auth | Description |
-| --- | --- | --- | --- |
-| `POST` | `/api/v1/admin/organizations` | admin | Create an organization (returns its API key once) |
-| `GET` | `/api/v1/admin/organizations` | admin | List organizations |
-| `GET` | `/api/v1/organization` | tenant | The calling organization |
-| `GET` | `/api/v1/organization/system-prompt` | tenant | Active system prompt |
-| `PUT` | `/api/v1/organization/system-prompt` | tenant | Save a new prompt version and activate it |
-| `GET` | `/api/v1/organization/system-prompt/versions` | tenant | All prompt versions, newest first |
-| `POST` | `/api/v1/organization/system-prompt/versions/:version/activate` | tenant | Roll back to an earlier version |
-| `POST` | `/api/v1/knowledge-bases` | tenant | Create a knowledge base |
-| `GET` | `/api/v1/knowledge-bases` | tenant | List knowledge bases |
-| `GET` | `/api/v1/knowledge-bases/:kbId` | tenant | Get one |
-| `PATCH` | `/api/v1/knowledge-bases/:kbId` | tenant | Rename / change description |
-| `DELETE` | `/api/v1/knowledge-bases/:kbId` | tenant | Delete (cascades to its documents, chunks and files) |
-| `POST` | `/api/v1/knowledge-bases/:kbId/documents` | tenant | Upload a PDF/TXT (multipart field `file`); 202, processed in the background |
-| `GET` | `/api/v1/knowledge-bases/:kbId/documents` | tenant | List documents (`?status=pending\|processing\|ready\|failed`) |
-| `GET` | `/api/v1/knowledge-bases/:kbId/documents/:documentId` | tenant | One document, including its processing status |
-| `DELETE` | `/api/v1/knowledge-bases/:kbId/documents/:documentId` | tenant | Delete the document, its chunks and its file |
-| `POST` | `/api/v1/knowledge-bases/:kbId/documents/:documentId/reindex` | tenant | Process the document again (e.g. after a failure) |
-| `POST` | `/api/v1/retrieval/search` | tenant | Semantic search over the org's knowledge bases, with scores (for testing and tuning) |
-| `GET` | `/api/v1/customers` | tenant | List customers (`?email=` to find one) |
-| `GET` | `/api/v1/customers/:customerId` | tenant | One customer with their orders |
-| `GET` | `/api/v1/tickets` | tenant | Support tickets and escalations (`?status=`, `?kind=`, `?conversationId=`) |
-| `GET` | `/api/v1/tickets/:ticketId` | tenant | One ticket |
-| `PATCH` | `/api/v1/tickets/:ticketId` | tenant | Update a ticket's status |
-| `GET` | `/api/v1/tools` | tenant | The tool definitions the LLM receives |
-| `POST` | `/api/v1/conversations` | tenant | Start a conversation for a customer |
-| `GET` | `/api/v1/conversations` | tenant | List conversations (`?customerId=`) |
-| `GET` | `/api/v1/conversations/:conversationId` | tenant | A conversation with its full message history and summary |
-| `PATCH` | `/api/v1/conversations/:conversationId` | tenant | Close or reopen a conversation |
-| `POST` | `/api/v1/conversations/:conversationId/messages` | tenant | **Chat**: send a message, get the agent's reply (rate limited) |
-| `GET` | `/api/v1/usage` | tenant | Token usage totals, by model and by day (`?from=&to=`) |
-
-Uploads are limited to `.pdf` and `.txt` files of up to `MAX_UPLOAD_MB` (10 MB by default).
-The file's bytes are checked, not just its name. Uploading the same file twice to one
-knowledge base returns 409 with the id of the existing document.
-
-Quick check after seeding:
+## Testing
 
 ```bash
-curl -H "x-api-key: sa_demo_acme_gadgets_local_dev_key" http://localhost:3000/api/v1/knowledge-bases
-
-# upload a document and watch its status go pending -> processing -> ready
-curl -X POST http://localhost:3000/api/v1/knowledge-bases/<kbId>/documents \
-  -H "x-api-key: sa_demo_acme_gadgets_local_dev_key" \
-  -F "file=@sample-data/acme-gadgets/faq.txt"
-
-curl -X POST http://localhost:3000/api/v1/admin/organizations \
-  -H "x-admin-key: $ADMIN_API_KEY" -H "content-type: application/json" \
-  -d '{"name": "My Shop"}'
+npm test
 ```
+
+- **No API quota used:** the LLM is a scripted fake, embeddings are a deterministic fake, and
+  the real LLM client is tested against a fake `fetch` (retries, fallback, streaming).
+- **Real SQL without Docker:** database tests run on PGlite (Postgres compiled to WebAssembly,
+  with pgvector) with the real migrations, so constraints, indexes and vector search are tested
+  for real.
+- Coverage includes the chunker, tool argument validation, idempotency, prompt builder and
+  guardrails, memory window and summarization, rate limiting, tenant isolation (API, database,
+  retrieval) and an end-to-end upload -> ingest -> chat test.
 
 ## Project layout
 
-I organized the code by feature (vertical slices) rather than by technical layer:
+I organized the code by feature (vertical slices) rather than by technical layer. Each feature
+owns its routes, controller, service, repository, Zod schemas, types and tests, and features
+use each other only through their services.
 
 ```
 src/
-  app.ts            Express wiring (middleware, routers, error handler)
-  server.ts         HTTP entry point with graceful shutdown
-  worker.ts         BullMQ worker entry point (document ingestion)
-  config/env.ts     Zod-validated environment
-  shared/           Cross-cutting infrastructure: db, redis, queue, llm, storage, logger, errors, middleware
-  features/<name>/  routes -> controller -> service -> repository, plus Zod schemas, types, tests
-scripts/            Seed script (dev only)
-sample-data/        Sample knowledge base documents per demo organization
-test/helpers/       Test utilities: in-memory Postgres (PGlite + pgvector), fake embedder, API helpers
+  app.ts                Express wiring (composition root)
+  server.ts, worker.ts  API and worker entry points with graceful shutdown
+  config/env.ts         Zod-validated environment
+  shared/               db (schema, migrations), llm, queue, storage, middleware, errors, logger, redis
+  features/
+    organizations/  knowledge-bases/  documents/  ingestion/  retrieval/  customers/
+    tickets/  tools/  agent/  conversations/  usage/  health/
+  docs/                 API catalog -> OpenAPI (/docs) and Postman
+scripts/                Seed, retrieval evaluation, Postman generator
+sample-data/            Sample knowledge base documents per demo organization
+test/helpers/           PGlite test database, fake LLM and embedder, in-memory storage
+docs/                   Architecture, API reference, interview notes, Postman collection
 ```
-
-Tests that need a database run against PGlite, which is real Postgres compiled to
-WebAssembly, with the real migrations applied. So `npm test` checks the actual SQL,
-constraints and indexes without Docker.
