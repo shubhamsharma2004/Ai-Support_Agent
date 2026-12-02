@@ -46,6 +46,11 @@ export interface ChatResult {
 /** What the agent depends on. Tests pass a scripted fake instead of a real provider. */
 export interface LlmClient {
   complete(request: ChatRequest): Promise<ChatResult>;
+  /**
+   * Same result as complete(), but text is passed to onText as it arrives (token
+   * streaming). Optional: callers fall back to complete() when a client can't stream.
+   */
+  stream?(request: ChatRequest, onText: (text: string) => void): Promise<ChatResult>;
 }
 
 export interface ChatProvider {
@@ -55,6 +60,13 @@ export interface ChatProvider {
 }
 
 const DEFAULT_TEMPERATURE = 0.2; // low: support answers should be consistent, not creative
+
+function estimateUsage(request: ChatRequest, completion: string): LlmUsage {
+  const promptChars = JSON.stringify(request.messages).length;
+  const promptTokens = Math.ceil(promptChars / 4);
+  const completionTokens = Math.ceil(completion.length / 4);
+  return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
+}
 
 /**
  * Calls the primary provider, retrying temporary failures with backoff. If it still fails,
@@ -94,28 +106,121 @@ export class FallbackLlmClient implements LlmClient {
     throw new Error('unreachable');
   }
 
-  private async callProvider(provider: ChatProvider, request: ChatRequest): Promise<ChatResult> {
+  /**
+   * Streaming version. Retry and fallback work the same way, but only until the first piece
+   * of text has been passed on: after that the customer has seen part of an answer, and
+   * starting over with another provider would show them a mixed reply.
+   */
+  async stream(request: ChatRequest, onText: (text: string) => void): Promise<ChatResult> {
+    const state = { emitted: false };
+    for (const [index, provider] of this.providers.entries()) {
+      try {
+        return await this.streamProvider(provider, request, onText, state);
+      } catch (err) {
+        const next = this.providers[index + 1];
+        logger.warn(
+          { provider: provider.name, reason: describeLlmError(err), fallback: next?.name, midStream: state.emitted },
+          'LLM provider failed while streaming',
+        );
+        if (!next || state.emitted) {
+          throw new UpstreamError('The AI model is temporarily unavailable, please try again shortly');
+        }
+      }
+    }
+    throw new Error('unreachable');
+  }
+
+  private requestBody(provider: ChatProvider, request: ChatRequest) {
     const hasTools = (request.tools?.length ?? 0) > 0;
-    const response = await withRetry(
+    return {
+      model: provider.model,
+      messages: request.messages,
+      temperature: request.temperature ?? DEFAULT_TEMPERATURE,
+      ...(request.maxTokens ? { max_tokens: request.maxTokens } : {}),
+      ...(hasTools ? { tools: request.tools, tool_choice: request.toolChoice ?? 'auto' } : {}),
+    };
+  }
+
+  private retryOptions(provider: ChatProvider) {
+    return {
+      ...this.retry,
+      shouldRetry: isRetryableLlmError,
+      delayFromError: retryAfterMs,
+      ...(this.sleep ? { sleep: this.sleep } : {}),
+      onRetry: ({ attempt, delayMs, err }: { attempt: number; delayMs: number; err: unknown }) =>
+        logger.warn(
+          { provider: provider.name, attempt, delayMs, reason: describeLlmError(err) },
+          'LLM call failed, retrying',
+        ),
+    };
+  }
+
+  private async streamProvider(
+    provider: ChatProvider,
+    request: ChatRequest,
+    onText: (text: string) => void,
+    state: { emitted: boolean },
+  ): Promise<ChatResult> {
+    // Retrying covers opening the stream; a failure halfway through goes to stream().
+    const stream = await withRetry(
       () =>
         provider.client.chat.completions.create({
-          model: provider.model,
-          messages: request.messages,
-          temperature: request.temperature ?? DEFAULT_TEMPERATURE,
-          ...(request.maxTokens ? { max_tokens: request.maxTokens } : {}),
-          ...(hasTools ? { tools: request.tools, tool_choice: request.toolChoice ?? 'auto' } : {}),
+          ...this.requestBody(provider, request),
+          stream: true,
         }),
-      {
-        ...this.retry,
-        shouldRetry: isRetryableLlmError,
-        delayFromError: retryAfterMs,
-        ...(this.sleep ? { sleep: this.sleep } : {}),
-        onRetry: ({ attempt, delayMs, err }) =>
-          logger.warn(
-            { provider: provider.name, attempt, delayMs, reason: describeLlmError(err) },
-            'LLM call failed, retrying',
-          ),
-      },
+      this.retryOptions(provider),
+    );
+
+    let content = '';
+    let model = provider.model;
+    let finishReason: string | null = null;
+    let usage: LlmUsage | undefined;
+    // Tool calls arrive in fragments (name first, then the arguments JSON in pieces),
+    // keyed by their index in the response.
+    const calls = new Map<number, ToolCall>();
+
+    for await (const chunk of stream) {
+      if (chunk.model) model = chunk.model;
+      if (chunk.usage) {
+        usage = {
+          promptTokens: chunk.usage.prompt_tokens,
+          completionTokens: chunk.usage.completion_tokens,
+          totalTokens: chunk.usage.total_tokens,
+        };
+      }
+      const choice = chunk.choices[0];
+      if (!choice) continue;
+      if (choice.delta.content) {
+        content += choice.delta.content;
+        state.emitted = true;
+        onText(choice.delta.content);
+      }
+      for (const fragment of choice.delta.tool_calls ?? []) {
+        const call = calls.get(fragment.index) ?? { id: '', name: '', arguments: '' };
+        if (fragment.id) call.id = fragment.id;
+        if (fragment.function?.name) call.name += fragment.function.name;
+        if (fragment.function?.arguments) call.arguments += fragment.function.arguments;
+        calls.set(fragment.index, call);
+      }
+      if (choice.finish_reason) finishReason = choice.finish_reason;
+    }
+
+    return {
+      content: content || null,
+      toolCalls: [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call),
+      // Not every OpenAI-compatible provider reports usage when streaming; then we
+      // estimate it (~4 characters per token) so usage tracking never silently shows zero.
+      usage: usage ?? estimateUsage(request, content),
+      model,
+      provider: provider.name,
+      finishReason,
+    };
+  }
+
+  private async callProvider(provider: ChatProvider, request: ChatRequest): Promise<ChatResult> {
+    const response = await withRetry(
+      () => provider.client.chat.completions.create(this.requestBody(provider, request)),
+      this.retryOptions(provider),
     );
 
     const choice = response.choices[0];

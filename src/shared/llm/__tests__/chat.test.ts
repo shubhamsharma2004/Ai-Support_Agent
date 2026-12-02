@@ -108,6 +108,83 @@ describe('FallbackLlmClient', () => {
     expect(primary.requests).toHaveLength(1);
   });
 
+  describe('streaming', () => {
+    const sse = (chunks: object[], { done = true } = {}) => () =>
+      new Response(
+        chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + (done ? 'data: [DONE]\n\n' : ''),
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    const chunk = (delta: object, extra: object = {}) => ({
+      id: 'c',
+      object: 'chat.completion.chunk',
+      created: 0,
+      model: 'stream-model',
+      choices: [{ index: 0, delta, finish_reason: null }],
+      ...extra,
+    });
+
+    it('passes text on as it arrives and returns the assembled result', async () => {
+      const primary = provider('primary', [
+        sse([
+          chunk({ role: 'assistant', content: 'Your order ' }),
+          chunk({ content: 'has shipped.' }),
+          { ...chunk({}), choices: [], usage: { prompt_tokens: 50, completion_tokens: 6, total_tokens: 56 } },
+        ]),
+      ]);
+      const client = new FallbackLlmClient([primary], undefined, noSleep);
+      const pieces: string[] = [];
+
+      const result = await client.stream(request, (text) => pieces.push(text));
+
+      expect(pieces).toEqual(['Your order ', 'has shipped.']);
+      expect(result).toMatchObject({
+        content: 'Your order has shipped.',
+        model: 'stream-model',
+        usage: { promptTokens: 50, completionTokens: 6, totalTokens: 56 },
+      });
+      expect(primary.requests[0]).toMatchObject({ stream: true });
+    });
+
+    it('assembles tool calls that arrive in fragments', async () => {
+      const primary = provider('primary', [
+        sse([
+          chunk({ tool_calls: [{ index: 0, id: 'call_9', type: 'function', function: { name: 'get_order_status', arguments: '' } }] }),
+          chunk({ tool_calls: [{ index: 0, function: { arguments: '{"orderNumber":' } }] }),
+          chunk({ tool_calls: [{ index: 0, function: { arguments: '"ORD-1001"}' } }] }),
+        ]),
+      ]);
+      const client = new FallbackLlmClient([primary], undefined, noSleep);
+
+      const result = await client.stream(request, () => {});
+      expect(result.toolCalls).toEqual([
+        { id: 'call_9', name: 'get_order_status', arguments: '{"orderNumber":"ORD-1001"}' },
+      ]);
+      // This provider sent no usage while streaming, so it is estimated rather than zero.
+      expect(result.usage.totalTokens).toBeGreaterThan(0);
+    });
+
+    it('falls back before any text was sent, but not after', async () => {
+      const fallbackBeforeText = new FallbackLlmClient(
+        [provider('primary', [failure(503)]), provider('fallback', [sse([chunk({ content: 'hi' })])])],
+        undefined,
+        noSleep,
+      );
+      await expect(fallbackBeforeText.stream(request, () => {})).resolves.toMatchObject({
+        provider: 'fallback',
+      });
+
+      // The primary sends some text, then the stream breaks off (no [DONE], invalid JSON).
+      const broken = () =>
+        new Response(`data: ${JSON.stringify(chunk({ content: 'Partial' }))}\n\ndata: {oops\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      const fallback = provider('fallback', [sse([chunk({ content: 'other answer' })])]);
+      const midStream = new FallbackLlmClient([provider('primary', [broken]), fallback], undefined, noSleep);
+      await expect(midStream.stream(request, () => {})).rejects.toBeInstanceOf(UpstreamError);
+      expect(fallback.requests).toHaveLength(0);
+    });
+  });
+
   it('throws a safe 502 when every provider fails', async () => {
     const client = new FallbackLlmClient(
       [provider('primary', [failure(500)]), provider('fallback', [failure(429)])],
