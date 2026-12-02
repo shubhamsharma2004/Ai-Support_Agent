@@ -43,3 +43,17 @@ export function toolCallStep(name: string, args: object = {}, id = `call_${++cal
 export function replyStep(content: string) {
   return { content };
 }
+
+/** An LLM that answers every request with the same text. */
+export function alwaysReply(content: string): LlmClient {
+  return {
+    complete: async () => ({
+      content,
+      toolCalls: [],
+      usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
+      model: 'scripted-model',
+      provider: 'primary',
+      finishReason: 'stop',
+    }),
+  };
+}

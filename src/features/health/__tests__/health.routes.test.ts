@@ -8,6 +8,7 @@ vi.mock('../../../shared/db/client.js', () => ({
   closeDb: vi.fn(),
 }));
 vi.mock('../../../shared/redis/redis.js', () => ({
+  redis: {},
   pingRedis: vi.fn(),
   closeRedis: vi.fn(),
 }));

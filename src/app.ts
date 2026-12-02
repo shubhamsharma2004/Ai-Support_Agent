@@ -1,6 +1,8 @@
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
+import { env } from './config/env.js';
+import { createConversationsRouter } from './features/conversations/conversations.routes.js';
 import { customersRouter } from './features/customers/customers.routes.js';
 import { documentsRouter } from './features/documents/documents.routes.js';
 import { healthRouter } from './features/health/health.routes.js';
@@ -13,20 +15,31 @@ import { organizationsService } from './features/organizations/organizations.ser
 import { retrievalRouter } from './features/retrieval/retrieval.routes.js';
 import { ticketsRouter } from './features/tickets/tickets.routes.js';
 import { toolsRouter } from './features/tools/tools.routes.js';
+import { usageRouter } from './features/usage/usage.routes.js';
 import {
   errorHandler,
   httpLogger,
   notFoundHandler,
+  rateLimit,
+  redisRateLimitStore,
   requestId,
   requireAdmin,
+  requireTenant,
   resolveTenant,
+  type RateLimitStore,
 } from './shared/middleware/index.js';
+import { redis } from './shared/redis/redis.js';
+
+export interface AppOptions {
+  /** Where rate-limit counters live. Redis by default; tests pass an in-memory store. */
+  rateLimitStore?: RateLimitStore;
+}
 
 /**
  * Builds the Express app without starting a server, so tests can drive it
  * in-process with Supertest and server.ts stays a thin entry point.
  */
-export function createApp(): Express {
+export function createApp(options: AppOptions = {}): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -43,8 +56,27 @@ export function createApp(): Express {
   app.use(healthRouter);
 
   // This file is the composition root: the only place where shared middleware is
-  // connected to feature services.
+  // connected to feature services and infrastructure.
   const tenant = resolveTenant(organizationsService.authenticate);
+  const rateLimitStore = options.rateLimitStore ?? redisRateLimitStore(redis);
+  const chatRateLimiters = [
+    // Per conversation: stops one chat window from flooding the LLM.
+    rateLimit({
+      store: rateLimitStore,
+      name: 'chat-conversation',
+      limit: env.CHAT_RATE_LIMIT_PER_CONVERSATION,
+      windowSeconds: 60,
+      key: (req) => `${requireTenant(req).orgId}:${String(req.params.conversationId)}`,
+    }),
+    // Per organization: one tenant can't use up the shared LLM quota for everyone.
+    rateLimit({
+      store: rateLimitStore,
+      name: 'chat-org',
+      limit: env.CHAT_RATE_LIMIT_PER_ORG,
+      windowSeconds: 60,
+      key: (req) => requireTenant(req).orgId,
+    }),
+  ];
 
   app.use('/api/v1/admin/organizations', requireAdmin, organizationsAdminRouter);
   app.use('/api/v1/organization', tenant, currentOrganizationRouter);
@@ -54,8 +86,10 @@ export function createApp(): Express {
   app.use('/api/v1/knowledge-bases', tenant, knowledgeBasesRouter);
   app.use('/api/v1/retrieval', tenant, retrievalRouter);
   app.use('/api/v1/customers', tenant, customersRouter);
+  app.use('/api/v1/conversations', tenant, createConversationsRouter(chatRateLimiters));
   app.use('/api/v1/tickets', tenant, ticketsRouter);
   app.use('/api/v1/tools', tenant, toolsRouter);
+  app.use('/api/v1/usage', tenant, usageRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
