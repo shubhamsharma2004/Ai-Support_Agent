@@ -1,5 +1,14 @@
 # AI Customer Support Agent 
 
+**Live demo**
+
+- Web console: https://ai-support-agent-5gzj.onrender.com/
+- API documentation (Swagger): https://ai-support-agent-5gzj.onrender.com/docs/
+
+Select **"Acme Gadgets (demo)"** in the console, or use the demo organization API key
+`sa_demo_acme_gadgets_local_dev_key` in Swagger (Authorize → `TenantApiKey`). The demo runs
+on free hosting, so the first request may take up to a minute while the service wakes up.
+
 ## Project overview
 
 A multi-tenant AI customer support system. Each organization (tenant) uploads its own
@@ -79,7 +88,8 @@ characters, e.g. from `node -e "console.log(require('crypto').randomBytes(32).to
 
 ## Web console
 
-Open **http://localhost:3000**. The console is served by the API itself and uses the same
+Open **https://ai-support-agent-5gzj.onrender.com/** (live demo), or **http://localhost:3000**
+when running locally. The console is served by the API itself and uses the same
 REST API as any other client. Choose an organization at the top (the seed creates **Acme
 Gadgets** and **Evergreen Outfitters**), then:
 
