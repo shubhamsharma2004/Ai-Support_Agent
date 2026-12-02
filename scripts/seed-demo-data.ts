@@ -142,19 +142,28 @@ export interface SeededOrg {
   orders: number;
 }
 
+export interface SeedResult {
+  orgs: SeededOrg[];
+  /** Ids of the demo orgs that were replaced, so the caller can delete their old files. */
+  removedOrgIds: string[];
+}
+
 /**
  * Resets the demo organizations and recreates them. Re-runnable: deleting the demo orgs
  * cascades to all of their data, and other orgs are never touched. Runs in one
  * transaction, so a failure leaves the previous demo data in place.
  */
-export async function seedDemoData(db: AnyDb): Promise<SeededOrg[]> {
+export async function seedDemoData(db: AnyDb): Promise<SeedResult> {
   return db.transaction(async (tx) => {
-    await tx.delete(organizations).where(
-      inArray(
-        organizations.slug,
-        DEMO_ORGS.map((org) => org.slug),
-      ),
-    );
+    const removed = await tx
+      .delete(organizations)
+      .where(
+        inArray(
+          organizations.slug,
+          DEMO_ORGS.map((org) => org.slug),
+        ),
+      )
+      .returning({ id: organizations.id });
 
     const seeded: SeededOrg[] = [];
     for (const demo of DEMO_ORGS) {
@@ -217,6 +226,6 @@ export async function seedDemoData(db: AnyDb): Promise<SeededOrg[]> {
         orders: demo.orders.length,
       });
     }
-    return seeded;
+    return { orgs: seeded, removedOrgIds: removed.map((row) => row.id) };
   });
 }

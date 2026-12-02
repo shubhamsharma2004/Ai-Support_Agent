@@ -9,9 +9,10 @@ const { db } = await createTestDb();
 
 describe('seedDemoData', () => {
   it('creates the demo orgs with customers and orders', async () => {
-    const seeded = await seedDemoData(db);
+    const { orgs, removedOrgIds } = await seedDemoData(db);
 
-    expect(seeded.map((o) => o.slug)).toEqual(DEMO_ORGS.map((o) => o.slug));
+    expect(orgs.map((o) => o.slug)).toEqual(DEMO_ORGS.map((o) => o.slug));
+    expect(removedOrgIds).toEqual([]);
     const [orderCount] = await db.select({ n: count() }).from(orders);
     expect(orderCount?.n).toBe(DEMO_ORGS.reduce((sum, o) => sum + o.orders.length, 0));
 
@@ -28,8 +29,9 @@ describe('seedDemoData', () => {
       .insert(organizations)
       .values({ name: 'Real Customer', slug: 'real-customer', apiKeyHash: 'h', apiKeyPrefix: 'sa_' });
 
-    await seedDemoData(db);
-    await seedDemoData(db);
+    const first = await seedDemoData(db);
+    const second = await seedDemoData(db);
+    expect(second.removedOrgIds.sort()).toEqual(first.orgs.map((o) => o.orgId).sort());
 
     const [orgCount] = await db.select({ n: count() }).from(organizations);
     expect(orgCount?.n).toBe(DEMO_ORGS.length + 1);
