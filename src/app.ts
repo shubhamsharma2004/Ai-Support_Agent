@@ -48,6 +48,9 @@ export function createApp(options: AppOptions = {}): Express {
   const app = express();
 
   app.disable('x-powered-by');
+  // Behind a hosting platform's load balancer: trust its X-Forwarded-* headers (one hop),
+  // so request logs show the real client address and protocol.
+  app.set('trust proxy', 1);
 
   // Order matters: request id first so every later log line and error carries it.
   app.use(requestId);

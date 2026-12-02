@@ -1,0 +1,16 @@
+node_modules
+dist
+coverage
+uploads
+.git
+.env
+.env.*
+!.env.example
+*.log
+docs
+test
+scripts
+sample-data
+**/__tests__
+CLAUDE.md
+.claude
