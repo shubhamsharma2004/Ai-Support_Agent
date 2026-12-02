@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Support Console</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <span>Support Console</span>
+      </div>
+      <div class="tenant">
+        <label for="tenant-select">Organization</label>
+        <select id="tenant-select"></select>
+        <input id="custom-key" type="password" placeholder="Paste an organization API key" hidden />
+        <span id="tenant-status" class="tenant-status"></span>
+      </div>
+    </header>
+
+    <div class="layout">
+      <nav class="sidebar" aria-label="Sections">
+        <a href="#chat" data-view="chat">Chat</a>
+        <a href="#knowledge" data-view="knowledge">Knowledge base</a>
+        <a href="#tickets" data-view="tickets">Tickets</a>
+        <a href="#settings" data-view="settings">Settings</a>
+        <p class="sidebar-note">
+          Every action here calls the same REST API that other clients use.
+          <a href="/docs" target="_blank" rel="noopener">API docs</a>
+        </p>
+      </nav>
+      <main id="view" class="view" aria-live="polite"></main>
+    </div>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+    <noscript>This console needs JavaScript. The API itself is documented at /docs.</noscript>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

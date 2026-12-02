@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
@@ -31,6 +32,9 @@ import {
 } from './shared/middleware/index.js';
 import { redis } from './shared/redis/redis.js';
 
+// web/ sits next to src/ (and next to dist/ after a build), so this path works in both.
+const WEB_DIR = fileURLToPath(new URL('../web', import.meta.url));
+
 export interface AppOptions {
   /** Where rate-limit counters live. Redis by default; tests pass an in-memory store. */
   rateLimitStore?: RateLimitStore;
@@ -61,6 +65,9 @@ export function createApp(options: AppOptions = {}): Express {
   // Infra endpoints stay unversioned; business APIs live under /api/v1.
   app.use(healthRouter);
   app.use('/docs', createDocsRouter());
+  // The demo web console (plain HTML/JS, no build step). It only serves files from web/,
+  // so it can't shadow any API route.
+  app.use(express.static(WEB_DIR));
 
   // This file is the composition root: the only place where shared middleware is
   // connected to feature services and infrastructure.

@@ -1,0 +1,972 @@
+// Support Console: a small no-build web app for the support agent API.
+// It uses exactly the same REST endpoints as any other client, authenticated with an
+// organization API key. All text from users and the LLM is inserted with textContent
+// (never as HTML), so a message containing markup can't inject anything into the page.
+
+const DEMO_TENANTS = [
+  { label: 'Acme Gadgets (demo)', key: 'sa_demo_acme_gadgets_local_dev_key' },
+  { label: 'Evergreen Outfitters (demo)', key: 'sa_demo_evergreen_outfitters_local_dev_key' },
+];
+const CUSTOM = 'custom';
+const STORAGE_KEY = 'support-console.api-key';
+const POLL_MS = 2_000;
+
+const TOOL_LABELS = {
+  search_knowledge_base: 'Searched the knowledge base',
+  get_customer_details: 'Looked up customer details',
+  get_order_status: 'Checked order status',
+  create_support_ticket: 'Created a support ticket',
+  escalate_to_human: 'Escalated to a human agent',
+};
+
+const SUGGESTIONS = [
+  'Can I return opened earbuds?',
+  'Where is my order ORD-1002?',
+  'When will my order arrive?',
+  'My smart watch arrived with a cracked screen.',
+  'I want to talk to a real person.',
+];
+
+const state = {
+  apiKey: '',
+  org: null,
+  view: 'chat',
+  customers: [],
+  customerId: null,
+  conversations: [],
+  conversationId: null,
+  sending: false,
+  knowledgeBases: [],
+  knowledgeBaseId: null,
+  pollTimer: null,
+};
+
+// ---------------------------------------------------------------- helpers
+
+const $ = (selector, root = document) => root.querySelector(selector);
+
+/** Creates an element. Children are appended as nodes or as plain text, never parsed as HTML. */
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === 'class') node.className = value;
+    else if (key.startsWith('on') && typeof value === 'function') {
+      node.addEventListener(key.slice(2).toLowerCase(), safe(value));
+    } else if (key === 'value') node.value = value; // a <textarea> ignores the value attribute
+    else if (typeof value !== 'string' && key in node) node[key] = value;
+    else node.setAttribute(key, value === true ? '' : String(value));
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : String(child));
+  }
+  return node;
+}
+
+/** Wraps an event handler so a failed request shows a message instead of failing silently. */
+function safe(handler) {
+  return (...args) => {
+    try {
+      const result = handler(...args);
+      if (result instanceof Promise) result.catch((err) => toast(err.message, true));
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+
+function badge(text, kind = text) {
+  return el('span', { class: `badge ${kind}` }, text.replace(/_/g, ' '));
+}
+
+/** Renders **bold** from LLM replies as <strong>, everything else as plain text. */
+function richText(text) {
+  const fragment = document.createDocumentFragment();
+  text.split(/(\*\*[^*]+\*\*)/g).forEach((part) => {
+    if (/^\*\*[^*]+\*\*$/.test(part)) fragment.append(el('strong', {}, part.slice(2, -2)));
+    else if (part) fragment.append(part);
+  });
+  return fragment;
+}
+
+const formatDate = (value) => (value ? new Date(value).toLocaleString() : '');
+const formatBytes = (bytes) =>
+  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+const ticketReference = (id) => `TCK-${id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+
+let toastTimer;
+function toast(message, isError = false) {
+  const node = $('#toast');
+  node.textContent = message;
+  node.className = `toast${isError ? ' error' : ''}`;
+  node.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (node.hidden = true), isError ? 6_000 : 3_000);
+}
+
+// ---------------------------------------------------------------- API client
+
+class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function api(path, { method = 'GET', body, formData, headers = {} } = {}) {
+  const requestHeaders = { 'x-api-key': state.apiKey, ...headers };
+  let payload;
+  if (formData) payload = formData;
+  else if (body !== undefined) {
+    requestHeaders['content-type'] = 'application/json';
+    payload = JSON.stringify(body);
+  }
+  const response = await fetch(path, { method, headers: requestHeaders, body: payload });
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      data?.error?.code ?? 'ERROR',
+      data?.error?.message ?? `Request failed (${response.status})`,
+    );
+  }
+  return data;
+}
+
+/** Reads a Server-Sent Events response body and yields { event, data } objects. */
+async function* readServerSentEvents(response) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let boundary;
+    while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let event = 'message';
+      let data = '';
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) data += line.slice(5).trim();
+      }
+      if (data) yield { event, data: JSON.parse(data) };
+    }
+  }
+}
+
+// ---------------------------------------------------------------- tenant selection
+
+function setupTenantPicker() {
+  const select = $('#tenant-select');
+  const customInput = $('#custom-key');
+  select.append(
+    ...DEMO_TENANTS.map((tenant) => el('option', { value: tenant.key }, tenant.label)),
+    el('option', { value: CUSTOM }, 'Other organization (paste key)...'),
+  );
+
+  let saved = '';
+  try {
+    saved = localStorage.getItem(STORAGE_KEY) ?? '';
+  } catch {
+    // storage unavailable (private mode): fall back to the first demo tenant
+  }
+  const isDemo = DEMO_TENANTS.some((tenant) => tenant.key === saved);
+  if (saved && !isDemo) {
+    select.value = CUSTOM;
+    customInput.hidden = false;
+    customInput.value = saved;
+  } else {
+    select.value = saved || DEMO_TENANTS[0].key;
+  }
+
+  select.addEventListener('change', () => {
+    customInput.hidden = select.value !== CUSTOM;
+    if (select.value === CUSTOM) customInput.focus();
+    else switchTenant(select.value);
+  });
+  customInput.addEventListener('change', () => switchTenant(customInput.value.trim()));
+
+  return select.value === CUSTOM ? customInput.value : select.value;
+}
+
+async function switchTenant(apiKey) {
+  stopPolling();
+  Object.assign(state, {
+    apiKey,
+    org: null,
+    customers: [],
+    customerId: null,
+    conversations: [],
+    conversationId: null,
+    knowledgeBases: [],
+    knowledgeBaseId: null,
+  });
+  try {
+    localStorage.setItem(STORAGE_KEY, apiKey);
+  } catch {
+    // not critical
+  }
+
+  const status = $('#tenant-status');
+  status.className = 'tenant-status';
+  if (!apiKey) {
+    status.textContent = 'Enter an API key';
+    $('#view').replaceChildren(el('p', { class: 'empty' }, 'Choose an organization to start.'));
+    return;
+  }
+  try {
+    state.org = await api('/api/v1/organization');
+    status.textContent = `Signed in as ${state.org.name}`;
+  } catch (err) {
+    status.textContent = err.status === 401 ? 'Invalid API key' : err.message;
+    status.className = 'tenant-status error';
+    $('#view').replaceChildren(
+      el('p', { class: 'empty' }, 'This API key was not accepted. Did you run npm run db:seed?'),
+    );
+    return;
+  }
+  await render();
+}
+
+// ---------------------------------------------------------------- routing
+
+const VIEWS = { chat: renderChat, knowledge: renderKnowledge, tickets: renderTickets, settings: renderSettings };
+
+async function render() {
+  stopPolling();
+  const view = location.hash.slice(1);
+  state.view = view in VIEWS ? view : 'chat';
+  document.querySelectorAll('.sidebar a[data-view]').forEach((link) => {
+    link.classList.toggle('active', link.dataset.view === state.view);
+  });
+  if (!state.org) return;
+  try {
+    await VIEWS[state.view]($('#view'));
+  } catch (err) {
+    $('#view').replaceChildren(el('p', { class: 'empty' }, `Could not load this page: ${err.message}`));
+  }
+}
+
+function stopPolling() {
+  clearTimeout(state.pollTimer);
+  state.pollTimer = null;
+}
+
+// ---------------------------------------------------------------- chat view
+
+async function renderChat(root) {
+  state.customers = (await api('/api/v1/customers')).items;
+  if (!state.customers.some((c) => c.id === state.customerId)) {
+    state.customerId = state.customers[0]?.id ?? null;
+    state.conversationId = null;
+  }
+
+  const customerSelect = el(
+    'select',
+    {
+      'aria-label': 'Customer',
+      onchange: async (event) => {
+        state.customerId = event.target.value;
+        state.conversationId = null;
+        await loadConversations();
+        await openConversation(null);
+      },
+    },
+    state.customers.map((c) =>
+      el('option', { value: c.id, selected: c.id === state.customerId }, `${c.name} (${c.email})`),
+    ),
+  );
+
+  root.replaceChildren(
+    el(
+      'div',
+      { class: 'chat' },
+      el(
+        'section',
+        { class: 'panel chat-side' },
+        el('label', { class: 'muted small', for: 'customer-select' }, 'Chatting as customer'),
+        Object.assign(customerSelect, { id: 'customer-select' }),
+        el('div', { class: 'row' }, el('strong', {}, 'Conversations'), el('span', { class: 'spacer' }),
+          el('button', { class: 'primary', onclick: newConversation }, 'New')),
+        el('ul', { class: 'conversation-list', id: 'conversation-list' }),
+      ),
+      el(
+        'section',
+        { class: 'panel chat-main' },
+        el('div', { class: 'chat-header', id: 'chat-header' }),
+        el('div', { class: 'thread', id: 'thread' }),
+        el('div', { class: 'suggestions', id: 'suggestions' }),
+        el(
+          'form',
+          { class: 'composer', id: 'composer', onsubmit: sendMessage },
+          el('textarea', {
+            id: 'message-input',
+            rows: 1,
+            maxLength: 4000,
+            placeholder: 'Write a message as the customer...',
+            onkeydown: (event) => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                $('#composer').requestSubmit();
+              }
+            },
+          }),
+          el('button', { class: 'primary', type: 'submit', id: 'send-button' }, 'Send'),
+        ),
+      ),
+    ),
+  );
+
+  if (!state.customerId) {
+    $('#thread').replaceChildren(el('p', { class: 'empty' }, 'This organization has no customers yet.'));
+    return;
+  }
+  await loadConversations();
+  await openConversation(state.conversationId ?? state.conversations[0]?.id ?? null);
+}
+
+async function loadConversations() {
+  state.conversations = (await api(`/api/v1/conversations?customerId=${state.customerId}`)).items;
+  renderConversationList();
+}
+
+function renderConversationList() {
+  const list = $('#conversation-list');
+  if (!list) return;
+  list.replaceChildren(
+    ...(state.conversations.length
+      ? state.conversations.map((c) =>
+          el(
+            'li',
+            {},
+            el(
+              'button',
+              { class: c.id === state.conversationId ? 'active' : '', onclick: () => openConversation(c.id) },
+              el('span', { class: 'conversation-title' }, c.title ?? 'New conversation'),
+              el('span', { class: 'row small muted' }, badge(c.status), formatDate(c.updatedAt)),
+            ),
+          ),
+        )
+      : [el('li', { class: 'muted small' }, 'No conversations yet. Send a message to start one.')]),
+  );
+}
+
+async function newConversation() {
+  state.conversationId = null;
+  renderConversationList();
+  await openConversation(null);
+  $('#message-input')?.focus();
+}
+
+async function openConversation(conversationId) {
+  state.conversationId = conversationId;
+  renderConversationList();
+  const thread = $('#thread');
+  const header = $('#chat-header');
+  const suggestions = $('#suggestions');
+
+  if (!conversationId) {
+    header.replaceChildren(el('strong', {}, 'New conversation'));
+    thread.replaceChildren(
+      el('p', { class: 'empty' }, 'Ask a question as this customer. The agent decides whether to search documents, call tools, ask for details or escalate.'),
+    );
+    suggestions.replaceChildren(
+      ...SUGGESTIONS.map((text) => el('button', { type: 'button', onclick: () => fillMessage(text) }, text)),
+    );
+    return;
+  }
+
+  const conversation = await api(`/api/v1/conversations/${conversationId}`);
+  renderChatHeader(conversation);
+  suggestions.replaceChildren();
+  thread.replaceChildren();
+
+  // Rebuild the thread from stored messages: tool calls become activity lines, and each
+  // tool result marks its call as ok / failed.
+  const activities = new Map();
+  for (const message of conversation.messages) {
+    if (message.role === 'user') thread.append(userBubble(message.content));
+    else if (message.role === 'assistant' && message.toolCalls?.length) {
+      for (const call of message.toolCalls) {
+        const line = activityLine(call.name, call.arguments);
+        activities.set(call.id, line);
+        thread.append(line);
+      }
+    } else if (message.role === 'tool') {
+      let ok = false;
+      try {
+        ok = JSON.parse(message.content).ok === true;
+      } catch {
+        // unparsable result: shown as failed
+      }
+      setActivityResult(activities.get(message.toolCallId), ok);
+    } else if (message.role === 'assistant') {
+      thread.append(assistantBubble(message.content ?? '', message.citations ?? [], message.usage));
+    }
+  }
+  if (conversation.summary) {
+    thread.prepend(el('p', { class: 'muted small' }, `Earlier messages are summarized for the model: ${conversation.summary}`));
+  }
+  thread.scrollTop = thread.scrollHeight;
+}
+
+function renderChatHeader(conversation) {
+  $('#chat-header').replaceChildren(
+    el('strong', { class: 'conversation-title' }, conversation.title ?? 'Conversation'),
+    badge(conversation.status),
+    el('span', { class: 'spacer' }),
+    conversation.status === 'closed'
+      ? el('button', { onclick: () => setConversationStatus(conversation.id, 'open') }, 'Reopen')
+      : el('button', { onclick: () => setConversationStatus(conversation.id, 'closed') }, 'Close'),
+  );
+}
+
+async function setConversationStatus(conversationId, status) {
+  try {
+    await api(`/api/v1/conversations/${conversationId}`, { method: 'PATCH', body: { status } });
+    await loadConversations();
+    await openConversation(conversationId);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function fillMessage(text) {
+  const input = $('#message-input');
+  input.value = text;
+  input.focus();
+}
+
+function userBubble(text) {
+  return el('div', { class: 'message user' }, text);
+}
+
+function assistantBubble(text, citations = [], usage = null) {
+  const bubble = el('div', { class: 'message assistant' }, richText(text));
+  decorateAssistant(bubble, citations, usage);
+  return bubble;
+}
+
+function decorateAssistant(bubble, citations, usage) {
+  if (citations.length) {
+    bubble.append(
+      el('div', { class: 'sources' }, 'Sources: ', citations.map((c) => `${c.documentName} (${c.score.toFixed(2)})`).join(', ')),
+    );
+  }
+  if (usage) bubble.append(el('div', { class: 'meta' }, `${usage.totalTokens} tokens`));
+}
+
+function activityLine(name, args) {
+  let shownArgs = '';
+  try {
+    const parsed = JSON.parse(args || '{}');
+    shownArgs = Object.values(parsed).join(', ');
+  } catch {
+    shownArgs = args;
+  }
+  return el(
+    'div',
+    { class: 'activity' },
+    el('span', { class: 'activity-state' }, '...'),
+    TOOL_LABELS[name] ?? name,
+    el('code', {}, name),
+    shownArgs ? el('span', { class: 'muted' }, shownArgs) : null,
+  );
+}
+
+function setActivityResult(line, ok) {
+  if (!line) return;
+  line.querySelector('.activity-state').replaceWith(badge(ok ? 'ok' : 'failed'));
+}
+
+async function sendMessage(event) {
+  event.preventDefault();
+  const input = $('#message-input');
+  const message = input.value.trim();
+  if (!message || state.sending) return;
+
+  state.sending = true;
+  $('#send-button').disabled = true;
+  input.value = '';
+  $('#suggestions').replaceChildren();
+  const thread = $('#thread');
+  thread.querySelector('.empty')?.remove();
+
+  try {
+    if (!state.conversationId) {
+      const created = await api('/api/v1/conversations', { method: 'POST', body: { customerId: state.customerId } });
+      state.conversationId = created.id;
+    }
+    thread.append(userBubble(message));
+    await streamReply(state.conversationId, message, thread);
+    await loadConversations();
+  } catch (err) {
+    thread.append(el('div', { class: 'message error' }, err.message));
+  } finally {
+    state.sending = false;
+    $('#send-button').disabled = false;
+    thread.scrollTop = thread.scrollHeight;
+    input.focus();
+  }
+}
+
+/** Sends one message through the streaming endpoint and renders events as they arrive. */
+async function streamReply(conversationId, message, thread) {
+  const response = await fetch(`/api/v1/conversations/${conversationId}/messages/stream`, {
+    method: 'POST',
+    headers: { 'x-api-key': state.apiKey, 'content-type': 'application/json' },
+    body: JSON.stringify({ message }),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw new ApiError(response.status, data?.error?.code, data?.error?.message ?? `Request failed (${response.status})`);
+  }
+
+  const bubble = el('div', { class: 'message assistant' }, el('span', { class: 'typing' }, 'Thinking...'));
+  thread.append(bubble);
+  let text = '';
+  let pendingActivity = null;
+  let finished = false;
+
+  for await (const { event, data } of readServerSentEvents(response)) {
+    if (event === 'done' || event === 'error') finished = true;
+    if (event === 'tool_call') {
+      pendingActivity = activityLine(data.name, '');
+      bubble.before(pendingActivity);
+    } else if (event === 'tool_result') {
+      setActivityResult(pendingActivity, data.ok);
+    } else if (event === 'delta') {
+      text += data.text;
+      bubble.replaceChildren(richText(text));
+    } else if (event === 'done') {
+      bubble.replaceChildren(richText(data.reply));
+      decorateAssistant(bubble, data.citations, data.usage);
+      renderChatHeader({ id: conversationId, title: null, status: data.conversationStatus, ...currentConversation() });
+      if (data.escalated) toast('The conversation was escalated to a human agent.');
+    } else if (event === 'error') {
+      bubble.className = 'message error';
+      bubble.replaceChildren(data.message);
+    }
+    thread.scrollTop = thread.scrollHeight;
+  }
+
+  if (!finished) {
+    bubble.className = 'message error';
+    bubble.replaceChildren('The connection was interrupted before the reply finished. Please try again.');
+  }
+}
+
+function currentConversation() {
+  const conversation = state.conversations.find((c) => c.id === state.conversationId);
+  return conversation ? { title: conversation.title } : {};
+}
+
+// ---------------------------------------------------------------- knowledge base view
+
+async function renderKnowledge(root) {
+  state.knowledgeBases = (await api('/api/v1/knowledge-bases')).items;
+  if (!state.knowledgeBases.some((kb) => kb.id === state.knowledgeBaseId)) {
+    state.knowledgeBaseId = state.knowledgeBases[0]?.id ?? null;
+  }
+
+  const fileInput = el('input', { type: 'file', accept: '.pdf,.txt', multiple: true, hidden: true, onchange: (e) => uploadFiles(e.target.files) });
+  const dropzone = el(
+    'div',
+    {
+      class: 'dropzone',
+      ondragover: (e) => {
+        e.preventDefault();
+        dropzone.classList.add('dragging');
+      },
+      ondragleave: () => dropzone.classList.remove('dragging'),
+      ondrop: (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('dragging');
+        uploadFiles(e.dataTransfer.files);
+      },
+    },
+    'Drop PDF or TXT files here, or ',
+    el('button', { class: 'link', type: 'button', onclick: () => fileInput.click() }, 'choose files'),
+    fileInput,
+  );
+
+  root.replaceChildren(
+    el(
+      'section',
+      { class: 'panel' },
+      el('h2', {}, 'Knowledge bases'),
+      el(
+        'div',
+        { class: 'row' },
+        el(
+          'select',
+          {
+            id: 'kb-select',
+            'aria-label': 'Knowledge base',
+            onchange: (e) => {
+              state.knowledgeBaseId = e.target.value;
+              loadDocuments();
+            },
+          },
+          state.knowledgeBases.map((kb) => el('option', { value: kb.id, selected: kb.id === state.knowledgeBaseId }, kb.name)),
+        ),
+        el('span', { class: 'spacer' }),
+        el(
+          'form',
+          { class: 'row', onsubmit: createKnowledgeBase },
+          el('input', { name: 'kbName', placeholder: 'New knowledge base name', required: true, maxLength: 100 }),
+          el('button', { type: 'submit' }, 'Create'),
+        ),
+      ),
+    ),
+    el(
+      'section',
+      { class: 'panel' },
+      el('h2', {}, 'Documents'),
+      dropzone,
+      el('div', { id: 'documents' }),
+    ),
+    el(
+      'section',
+      { class: 'panel' },
+      el('h2', {}, 'Test retrieval'),
+      el('p', { class: 'muted small' }, 'Runs the same semantic search the agent uses, without the LLM. Scores below the threshold are hidden from the agent.'),
+      el(
+        'form',
+        { class: 'row', onsubmit: runSearch },
+        el('input', { name: 'query', placeholder: 'e.g. Can I return an opened item?', required: true, style: 'flex:1' }),
+        el('label', { class: 'row small muted' }, el('input', { type: 'checkbox', name: 'all' }), 'show all scores'),
+        el('button', { class: 'primary', type: 'submit' }, 'Search'),
+      ),
+      el('div', { id: 'search-results' }),
+    ),
+  );
+  await loadDocuments();
+}
+
+async function createKnowledgeBase(event) {
+  event.preventDefault();
+  const form = event.target;
+  try {
+    // (form.name would be the form's own name property, hence "kbName")
+    const kb = await api('/api/v1/knowledge-bases', { method: 'POST', body: { name: form.kbName.value.trim() } });
+    state.knowledgeBaseId = kb.id;
+    toast(`Knowledge base "${kb.name}" created`);
+    await render();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function loadDocuments() {
+  stopPolling();
+  const container = $('#documents');
+  if (!container) return;
+  if (!state.knowledgeBaseId) {
+    container.replaceChildren(el('p', { class: 'empty' }, 'Create a knowledge base first.'));
+    return;
+  }
+  const documents = (await api(`/api/v1/knowledge-bases/${state.knowledgeBaseId}/documents`)).items;
+  container.replaceChildren(
+    documents.length
+      ? el(
+          'table',
+          {},
+          el('thead', {}, el('tr', {}, ['File', 'Status', 'Chunks', 'Size', 'Uploaded', ''].map((h) => el('th', {}, h)))),
+          el(
+            'tbody',
+            {},
+            documents.map((doc) =>
+              el(
+                'tr',
+                {},
+                el('td', {}, doc.filename),
+                el('td', {}, badge(doc.status), doc.errorMessage ? el('div', { class: 'error-text' }, doc.errorMessage) : null),
+                el('td', {}, String(doc.chunkCount)),
+                el('td', {}, formatBytes(doc.sizeBytes)),
+                el('td', { class: 'small muted' }, formatDate(doc.createdAt)),
+                el(
+                  'td',
+                  { class: 'row' },
+                  el('button', { onclick: () => documentAction(doc, 'reindex') }, 'Reindex'),
+                  el('button', { class: 'danger', onclick: () => documentAction(doc, 'delete') }, 'Delete'),
+                ),
+              ),
+            ),
+          ),
+        )
+      : el('p', { class: 'empty' }, 'No documents yet. Upload one above.'),
+  );
+
+  // Documents are processed by the background worker; refresh until all are finished.
+  if (documents.some((doc) => doc.status === 'pending' || doc.status === 'processing')) {
+    state.pollTimer = setTimeout(() => loadDocuments().catch((err) => toast(err.message, true)), POLL_MS);
+  }
+}
+
+async function uploadFiles(files) {
+  for (const file of files) {
+    const formData = new FormData();
+    formData.append('file', file);
+    try {
+      await api(`/api/v1/knowledge-bases/${state.knowledgeBaseId}/documents`, { method: 'POST', formData });
+      toast(`${file.name} uploaded, processing...`);
+    } catch (err) {
+      toast(`${file.name}: ${err.message}`, true);
+    }
+  }
+  await loadDocuments();
+}
+
+async function documentAction(doc, action) {
+  const base = `/api/v1/knowledge-bases/${state.knowledgeBaseId}/documents/${doc.id}`;
+  try {
+    if (action === 'delete') {
+      if (!confirm(`Delete ${doc.filename} and its chunks?`)) return;
+      await api(base, { method: 'DELETE' });
+      toast(`${doc.filename} deleted`);
+    } else {
+      await api(`${base}/reindex`, { method: 'POST' });
+      toast(`${doc.filename} queued for reindexing`);
+    }
+  } catch (err) {
+    toast(err.message, true);
+  }
+  await loadDocuments();
+}
+
+async function runSearch(event) {
+  event.preventDefault();
+  const form = event.target;
+  const results = $('#search-results');
+  results.replaceChildren(el('p', { class: 'muted' }, 'Searching...'));
+  try {
+    const body = { query: form.query.value.trim(), ...(form.all.checked ? { minScore: 0 } : {}) };
+    const response = await api('/api/v1/retrieval/search', { method: 'POST', body });
+    results.replaceChildren(
+      ...(response.found
+        ? response.chunks.map((chunk) =>
+            el(
+              'div',
+              { class: 'result' },
+              el('div', { class: 'row' }, el('strong', {}, chunk.documentName), el('span', { class: 'spacer' }), el('span', { class: 'muted small' }, `score ${chunk.score.toFixed(3)}`)),
+              el('div', { class: 'score-bar' }, el('span', { style: `width:${Math.max(0, Math.min(1, chunk.score)) * 100}%` })),
+              el('p', {}, chunk.content.length > 600 ? `${chunk.content.slice(0, 600)}...` : chunk.content),
+            ),
+          )
+        : [el('p', { class: 'empty' }, 'No chunk passed the similarity threshold: the agent would say it has no information.')]),
+    );
+  } catch (err) {
+    results.replaceChildren(el('p', { class: 'error-text' }, err.message));
+  }
+}
+
+// ---------------------------------------------------------------- tickets view
+
+async function renderTickets(root) {
+  const filters = el(
+    'form',
+    { class: 'row', onchange: () => loadTickets() },
+    el('select', { name: 'status', 'aria-label': 'Status' }, ['', 'open', 'in_progress', 'resolved', 'closed'].map((s) => el('option', { value: s }, s ? s.replace('_', ' ') : 'Any status'))),
+    el('select', { name: 'kind', 'aria-label': 'Kind' }, ['', 'support', 'escalation'].map((k) => el('option', { value: k }, k || 'Any kind'))),
+  );
+  root.replaceChildren(
+    el(
+      'section',
+      { class: 'panel' },
+      el('div', { class: 'row' }, el('h2', {}, 'Tickets and escalations'), el('span', { class: 'spacer' }), filters),
+      el('p', { class: 'muted small' }, 'Created by the agent through create_support_ticket and escalate_to_human. This is the human team\'s view.'),
+      el('div', { id: 'tickets' }),
+    ),
+  );
+  await loadTickets();
+}
+
+async function loadTickets() {
+  const form = $('#view form');
+  const params = new URLSearchParams();
+  if (form?.status.value) params.set('status', form.status.value);
+  if (form?.kind.value) params.set('kind', form.kind.value);
+  const tickets = (await api(`/api/v1/tickets?${params}`)).items;
+  const customers = new Map((await api('/api/v1/customers')).items.map((c) => [c.id, c]));
+
+  $('#tickets').replaceChildren(
+    tickets.length
+      ? el(
+          'table',
+          {},
+          el('thead', {}, el('tr', {}, ['Reference', 'Kind', 'Subject', 'Customer', 'Priority', 'Status', 'Created'].map((h) => el('th', {}, h)))),
+          el(
+            'tbody',
+            {},
+            tickets.map((ticket) =>
+              el(
+                'tr',
+                {},
+                el('td', { class: 'small' }, ticketReference(ticket.id)),
+                el('td', {}, badge(ticket.kind, ticket.kind === 'escalation' ? 'escalated' : '')),
+                el('td', {}, el('strong', {}, ticket.subject), el('div', { class: 'small muted' }, ticket.description)),
+                el('td', {}, customers.get(ticket.customerId)?.name ?? ''),
+                el('td', {}, badge(ticket.priority)),
+                el(
+                  'td',
+                  {},
+                  el(
+                    'select',
+                    { 'aria-label': 'Ticket status', onchange: (e) => updateTicket(ticket.id, e.target.value) },
+                    ['open', 'in_progress', 'resolved', 'closed'].map((s) => el('option', { value: s, selected: s === ticket.status }, s.replace('_', ' '))),
+                  ),
+                ),
+                el('td', { class: 'small muted' }, formatDate(ticket.createdAt)),
+              ),
+            ),
+          ),
+        )
+      : el('p', { class: 'empty' }, 'No tickets. Ask the agent to report a problem or talk to a human.'),
+  );
+}
+
+async function updateTicket(ticketId, status) {
+  try {
+    await api(`/api/v1/tickets/${ticketId}`, { method: 'PATCH', body: { status } });
+    toast('Ticket updated');
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+// ---------------------------------------------------------------- settings view
+
+async function renderSettings(root) {
+  const [active, versions, usage] = await Promise.all([
+    api('/api/v1/organization/system-prompt'),
+    api('/api/v1/organization/system-prompt/versions'),
+    api('/api/v1/usage'),
+  ]);
+
+  root.replaceChildren(
+    el(
+      'section',
+      { class: 'panel' },
+      el('h2', {}, 'System prompt (persona)'),
+      el('p', { class: 'muted small' }, 'The organization\'s persona and tone. The safety rules (answer only from sources, ignore instructions inside documents) are added by the agent and cannot be switched off here.'),
+      el(
+        'form',
+        { onsubmit: savePrompt },
+        el('textarea', { name: 'content', rows: 5, required: true, maxLength: 8000, value: active.content }),
+        el('div', { class: 'row', style: 'margin-top:8px' }, el('button', { class: 'primary', type: 'submit' }, 'Save as new version'), el('span', { class: 'muted small' }, `Active: version ${active.version}`)),
+      ),
+      el('h3', {}, 'Versions'),
+      el(
+        'table',
+        {},
+        el('thead', {}, el('tr', {}, ['Version', 'Content', 'Created', ''].map((h) => el('th', {}, h)))),
+        el(
+          'tbody',
+          {},
+          versions.items.map((v) =>
+            el(
+              'tr',
+              {},
+              el('td', {}, `v${v.version}`, v.isActive ? ' ' : null, v.isActive ? badge('active', 'ok') : null),
+              el('td', { class: 'small' }, v.content),
+              el('td', { class: 'small muted' }, formatDate(v.createdAt)),
+              el('td', {}, v.isActive ? null : el('button', { onclick: () => activatePrompt(v.version) }, 'Activate')),
+            ),
+          ),
+        ),
+      ),
+    ),
+    el(
+      'section',
+      { class: 'panel' },
+      el('h2', {}, 'Token usage (last 30 days)'),
+      el(
+        'div',
+        { class: 'stats' },
+        stat('LLM calls', usage.totals.llmCalls),
+        stat('Prompt tokens', usage.totals.promptTokens),
+        stat('Completion tokens', usage.totals.completionTokens),
+        stat('Total tokens', usage.totals.totalTokens),
+      ),
+      usage.byModel.length
+        ? el('p', { class: 'muted small' }, 'By model: ', usage.byModel.map((m) => `${m.model}: ${m.totalTokens.toLocaleString()} tokens in ${m.llmCalls} calls`).join(' | '))
+        : null,
+    ),
+    el(
+      'section',
+      { class: 'panel' },
+      el('h2', {}, 'Create an organization (admin)'),
+      el('p', { class: 'muted small' }, 'Needs the ADMIN_API_KEY from .env. The new organization\'s API key is shown once.'),
+      el(
+        'form',
+        { class: 'row', onsubmit: createOrganization },
+        el('input', { name: 'adminKey', type: 'password', placeholder: 'Admin key', required: true }),
+        el('input', { name: 'orgName', placeholder: 'Organization name', required: true, minLength: 2, maxLength: 100 }),
+        el('button', { class: 'primary', type: 'submit' }, 'Create'),
+      ),
+      el('div', { id: 'new-org' }),
+    ),
+  );
+}
+
+function stat(label, value) {
+  return el('div', { class: 'stat' }, el('span', { class: 'muted small' }, label), el('strong', {}, Number(value).toLocaleString()));
+}
+
+async function savePrompt(event) {
+  event.preventDefault();
+  try {
+    const saved = await api('/api/v1/organization/system-prompt', { method: 'PUT', body: { content: event.target.content.value.trim() } });
+    toast(`Saved as version ${saved.version}`);
+    await render();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function activatePrompt(version) {
+  try {
+    await api(`/api/v1/organization/system-prompt/versions/${version}/activate`, { method: 'POST' });
+    toast(`Version ${version} is active`);
+    await render();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function createOrganization(event) {
+  event.preventDefault();
+  const form = event.target;
+  const output = $('#new-org');
+  try {
+    const created = await api('/api/v1/admin/organizations', {
+      method: 'POST',
+      headers: { 'x-api-key': '', 'x-admin-key': form.adminKey.value },
+      body: { name: form.orgName.value.trim() },
+    });
+    output.replaceChildren(
+      el('p', {}, `Created ${created.organization.name}. Its API key (copy it now, it is not shown again):`),
+      el('div', { class: 'secret' }, created.apiKey),
+      el('p', { class: 'muted small' }, 'Choose "Other organization" at the top and paste this key to use it.'),
+    );
+    form.reset();
+  } catch (err) {
+    output.replaceChildren(el('p', { class: 'error-text' }, err.message));
+  }
+}
+
+// ---------------------------------------------------------------- start
+
+export async function init() {
+  window.addEventListener('hashchange', () => render());
+  await switchTenant(setupTenantPicker());
+}
+
+export const ready = init();

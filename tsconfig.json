@@ -17,5 +17,5 @@
     "sourceMap": true,
     "noEmit": true
   },
-  "include": ["src", "scripts", "test", "drizzle.config.ts", "vitest.config.ts"]
+  "include": ["src", "scripts", "test", "web/__tests__", "drizzle.config.ts", "vitest.config.ts"]
 }
