@@ -83,8 +83,8 @@ npm run db:seed
 ```
 
 The API runs at **http://localhost:3000**; interactive API docs are at
-**http://localhost:3000/docs**. The database tables, relationships and pgvector setup are
-described in [docs/DATABASE.md](docs/DATABASE.md).
+**http://localhost:3000/docs**. The database schema is defined in `src/shared/db/tables/`
+and its SQL migrations (including the pgvector setup) are in `src/shared/db/migrations/`.
 
 ## Environment configuration
 
@@ -183,5 +183,5 @@ web/                    Web console
 scripts/                Seed, retrieval evaluation, Postman generator
 sample-data/            Sample knowledge base documents
 test/                   Test helpers
-docs/                   API reference, database schema, architecture, Postman collection
+docs/                   API reference, Postman collection
 ```

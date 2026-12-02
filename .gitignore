@@ -10,6 +10,8 @@ coverage/
 
 # personal notes (kept locally only)
 docs/INTERVIEW_NOTES.md
+docs/ARCHITECTURE.md
+docs/DATABASE.md
 
 # runtime data
 uploads/
