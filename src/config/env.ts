@@ -42,6 +42,14 @@ export const envSchema = z
     EMBEDDING_MODEL: z.string().min(1),
     // Must match the vector(N) column size in the database schema.
     EMBEDDING_DIM: z.coerce.number().int().positive().default(768),
+    // Texts per embeddings request. Small batches stay under free-tier request size limits.
+    EMBEDDING_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(32),
+
+    // Uploaded files are stored on local disk under this directory.
+    UPLOAD_DIR: z.string().min(1).default('./uploads'),
+    MAX_UPLOAD_MB: z.coerce.number().positive().max(50).default(10),
+    // How many documents one worker process ingests in parallel.
+    INGESTION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
   })
   .superRefine((env, ctx) => {
     // A half-configured fallback is a silent misconfiguration; fail at boot instead.
