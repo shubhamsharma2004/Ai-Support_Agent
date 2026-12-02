@@ -1,0 +1,92 @@
+import request from 'supertest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createOrg, type TestOrg } from '../../../../test/helpers/api.js';
+import { resetTestDb, type TestDb } from '../../../../test/helpers/test-db.js';
+
+vi.mock('../../../shared/db/client.js', async () => {
+  const { createTestDb } = await import('../../../../test/helpers/test-db.js');
+  return createTestDb();
+});
+
+const { createApp } = await import('../../../app.js');
+const { db } = (await import('../../../shared/db/client.js')) as unknown as { db: TestDb };
+const { customers, orders, tickets } = await import('../../../shared/db/schema.js');
+
+const app = createApp();
+
+describe('customers and tickets API', () => {
+  let acme: TestOrg;
+  let evergreen: TestOrg;
+  let customerId: string;
+  let ticketId: string;
+
+  beforeEach(async () => {
+    await resetTestDb(db);
+    acme = await createOrg(app, 'Acme Gadgets');
+    evergreen = await createOrg(app, 'Evergreen Outfitters');
+    const [customer] = await db
+      .insert(customers)
+      .values({ orgId: acme.id, name: 'Alex Morgan', email: 'Alex.Morgan@example.com' })
+      .returning();
+    customerId = customer!.id;
+    await db.insert(orders).values({
+      orgId: acme.id,
+      customerId,
+      orderNumber: 'ORD-1001',
+      status: 'delivered',
+      totalCents: 12999,
+      items: [],
+      placedAt: new Date(),
+    });
+    const [ticket] = await db
+      .insert(tickets)
+      .values({ orgId: acme.id, customerId, kind: 'support', subject: 'Broken', description: 'It broke' })
+      .returning();
+    ticketId = ticket!.id;
+  });
+
+  it('lists customers, finds one by email and returns its orders', async () => {
+    const auth = { 'x-api-key': acme.apiKey };
+    const list = await request(app).get('/api/v1/customers').set(auth);
+    expect(list.body.items).toHaveLength(1);
+
+    const byEmail = await request(app).get('/api/v1/customers?email=alex.morgan@example.com').set(auth);
+    expect(byEmail.body.items[0].id).toBe(customerId);
+
+    const detail = await request(app).get(`/api/v1/customers/${customerId}`).set(auth);
+    expect(detail.body.orders).toEqual([expect.objectContaining({ orderNumber: 'ORD-1001' })]);
+  });
+
+  it('lists tickets and updates their status', async () => {
+    const auth = { 'x-api-key': acme.apiKey };
+    const list = await request(app).get('/api/v1/tickets?kind=support&status=open').set(auth);
+    expect(list.body.items.map((t: { id: string }) => t.id)).toEqual([ticketId]);
+
+    const updated = await request(app)
+      .patch(`/api/v1/tickets/${ticketId}`)
+      .set(auth)
+      .send({ status: 'resolved' });
+    expect(updated.body.status).toBe('resolved');
+
+    const invalid = await request(app).patch(`/api/v1/tickets/${ticketId}`).set(auth).send({ status: 'done' });
+    expect(invalid.status).toBe(400);
+  });
+
+  it("hides one org's customers and tickets from another", async () => {
+    const auth = { 'x-api-key': evergreen.apiKey };
+    expect((await request(app).get('/api/v1/customers').set(auth)).body.items).toEqual([]);
+    expect((await request(app).get(`/api/v1/customers/${customerId}`).set(auth)).status).toBe(404);
+    expect((await request(app).get('/api/v1/tickets').set(auth)).body.items).toEqual([]);
+    expect(
+      (await request(app).patch(`/api/v1/tickets/${ticketId}`).set(auth).send({ status: 'closed' })).status,
+    ).toBe(404);
+  });
+
+  it('lists the tool definitions the LLM receives', async () => {
+    const res = await request(app).get('/api/v1/tools').set('x-api-key', acme.apiKey);
+    expect(res.body.items.find((t: { name: string }) => t.name === 'create_support_ticket')).toMatchObject({
+      idempotent: true,
+      parameters: { type: 'object' },
+    });
+  });
+});

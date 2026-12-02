@@ -1,6 +1,7 @@
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
+import { customersRouter } from './features/customers/customers.routes.js';
 import { documentsRouter } from './features/documents/documents.routes.js';
 import { healthRouter } from './features/health/health.routes.js';
 import { knowledgeBasesRouter } from './features/knowledge-bases/knowledge-bases.routes.js';
@@ -10,6 +11,8 @@ import {
 } from './features/organizations/organizations.routes.js';
 import { organizationsService } from './features/organizations/organizations.service.js';
 import { retrievalRouter } from './features/retrieval/retrieval.routes.js';
+import { ticketsRouter } from './features/tickets/tickets.routes.js';
+import { toolsRouter } from './features/tools/tools.routes.js';
 import {
   errorHandler,
   httpLogger,
@@ -50,6 +53,9 @@ export function createApp(): Express {
   app.use('/api/v1/knowledge-bases/:kbId/documents', tenant, documentsRouter);
   app.use('/api/v1/knowledge-bases', tenant, knowledgeBasesRouter);
   app.use('/api/v1/retrieval', tenant, retrievalRouter);
+  app.use('/api/v1/customers', tenant, customersRouter);
+  app.use('/api/v1/tickets', tenant, ticketsRouter);
+  app.use('/api/v1/tools', tenant, toolsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
