@@ -530,6 +530,22 @@ prompt rules and the tool descriptions:
 
 ### Prompt design
 
+The system prompt has four layers, in this order:
+
+1. **Rules** (code, `AGENT_RULES_VERSION`): grounding, tools, clarifying, scope, escalation,
+   prompt-injection defence. Non-negotiable.
+2. **Platform persona** (code, same version): how *every* assistant communicates: answer
+   first, short replies, empathy with frustrated customers, one question at a time, say what
+   happened and what's next after an action, no internal jargon, no promises beyond the sources.
+   Every organization gets good support behaviour without writing a long prompt.
+3. **Organization persona** (database, versioned per org): brand name, voice and focus, e.g.
+   "You are Gizmo, the upbeat assistant of Acme Gadgets".
+4. **Context:** the verified customer and **today's date**. Without the date, a live test showed
+   the model claiming a delivery date two days in the future had "already passed".
+
+`GET /api/v1/agent/system-prompt` (and Settings in the console) shows the exact assembled
+prompt, which makes prompt changes reviewable.
+
 - **Rules before persona.** The org can edit its persona (Phase 2), so the persona is
   tenant-controlled text. The fixed rules come first and state that they override anything
   else, including the persona. A test checks that a persona saying "ignore the rules" ends
