@@ -66,4 +66,12 @@ describe('toChatMessages', () => {
     expect(messages[2]).toMatchObject({ role: 'tool', tool_call_id: 'c1' });
     expect(messages[3]).not.toHaveProperty('tool_calls');
   });
+
+  it('replays stored provider extras such as Gemini thought signatures', () => {
+    const extra = { extra_content: { google: { thought_signature: 'sig' } } };
+    const [message] = toChatMessages([
+      row('assistant', { content: null, toolCalls: [{ id: 'c9', name: 'get_order_status', arguments: '{}', extra }] }),
+    ]);
+    expect(message).toMatchObject({ tool_calls: [{ id: 'c9', extra_content: extra.extra_content }] });
+  });
 });

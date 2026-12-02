@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import { describe, expect, it, vi } from 'vitest';
 import { UpstreamError } from '../../errors/index.js';
-import { FallbackLlmClient, type ChatProvider } from '../chat.js';
+import { FallbackLlmClient, toApiToolCall, type ChatProvider } from '../chat.js';
 
 type Reply = () => Response;
 
@@ -78,6 +78,33 @@ describe('FallbackLlmClient', () => {
       { id: 'call_1', name: 'get_order_status', arguments: '{"orderNumber":"ORD-1001"}' },
     ]);
     expect(primary.requests[0]).toMatchObject({ tool_choice: 'auto' });
+  });
+
+  it('keeps provider extra fields on tool calls (Gemini thought signatures) for replay', async () => {
+    const signature = { google: { thought_signature: 'sig-123' } };
+    const primary = provider('primary', [
+      completion({
+        content: null,
+        tool_calls: [
+          {
+            id: 'call_1',
+            type: 'function',
+            function: { name: 'get_order_status', arguments: '{}' },
+            extra_content: signature,
+          },
+        ],
+      }),
+    ]);
+    const client = new FallbackLlmClient([primary], undefined, noSleep);
+
+    const [call] = (await client.complete(request)).toolCalls;
+    expect(call).toMatchObject({ id: 'call_1', extra: { extra_content: signature } });
+    expect(toApiToolCall(call!)).toEqual({
+      extra_content: signature,
+      id: 'call_1',
+      type: 'function',
+      function: { name: 'get_order_status', arguments: '{}' },
+    });
   });
 
   it('retries a rate-limited primary before giving up on it', async () => {

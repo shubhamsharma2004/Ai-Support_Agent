@@ -17,6 +17,30 @@ export interface ToolCall {
   name: string;
   /** JSON text exactly as the model produced it; it may be invalid and is validated later. */
   arguments: string;
+  /**
+   * Provider-specific fields of the tool call that must be sent back unchanged in the next
+   * request. Gemini 3 models attach a "thought signature" (extra_content.google) to each
+   * call and reject the follow-up request if it is missing.
+   */
+  extra?: Record<string, unknown>;
+}
+
+/** Splits a raw tool call from the API into the standard parts and any extra fields. */
+function extraFields(raw: object, standardKeys: string[]): Record<string, unknown> | undefined {
+  const extra = Object.fromEntries(
+    Object.entries(raw).filter(([key, value]) => !standardKeys.includes(key) && value !== undefined),
+  );
+  return Object.keys(extra).length > 0 ? extra : undefined;
+}
+
+/** Tool call in the OpenAI request format, with any provider extra fields put back. */
+export function toApiToolCall(call: ToolCall) {
+  return {
+    ...call.extra,
+    id: call.id,
+    type: 'function' as const,
+    function: { name: call.name, arguments: call.arguments },
+  };
 }
 
 export interface LlmUsage {
@@ -200,6 +224,8 @@ export class FallbackLlmClient implements LlmClient {
         if (fragment.id) call.id = fragment.id;
         if (fragment.function?.name) call.name += fragment.function.name;
         if (fragment.function?.arguments) call.arguments += fragment.function.arguments;
+        const extra = extraFields(fragment, ['index', 'id', 'type', 'function']);
+        if (extra) call.extra = { ...call.extra, ...extra };
         calls.set(fragment.index, call);
       }
       if (choice.finish_reason) finishReason = choice.finish_reason;
@@ -226,11 +252,18 @@ export class FallbackLlmClient implements LlmClient {
     const choice = response.choices[0];
     if (!choice) throw new Error(`${provider.name} returned no choices`);
 
-    const toolCalls: ToolCall[] = (choice.message.tool_calls ?? []).flatMap((call) =>
-      call.type === 'function'
-        ? [{ id: call.id, name: call.function.name, arguments: call.function.arguments }]
-        : [],
-    );
+    const toolCalls: ToolCall[] = (choice.message.tool_calls ?? []).flatMap((call) => {
+      if (call.type !== 'function') return [];
+      const extra = extraFields(call, ['id', 'type', 'function']);
+      return [
+        {
+          id: call.id,
+          name: call.function.name,
+          arguments: call.function.arguments,
+          ...(extra ? { extra } : {}),
+        },
+      ];
+    });
 
     return {
       content: choice.message.content ?? null,

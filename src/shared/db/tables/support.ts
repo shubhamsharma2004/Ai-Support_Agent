@@ -39,6 +39,8 @@ export interface StoredToolCall {
   id: string;
   name: string;
   arguments: string;
+  /** Provider fields that must be replayed unchanged (e.g. Gemini thought signatures). */
+  extra?: Record<string, unknown>;
 }
 
 export interface Citation {

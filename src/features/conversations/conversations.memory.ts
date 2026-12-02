@@ -1,4 +1,4 @@
-import type { ChatMessage, LlmClient } from '../../shared/llm/chat.js';
+import { toApiToolCall, type ChatMessage, type LlmClient } from '../../shared/llm/chat.js';
 import type { MessageRow } from './conversations.types.js';
 
 /**
@@ -25,15 +25,8 @@ export function toChatMessages(rows: MessageRow[]): ChatMessage[] {
           {
             role: 'assistant',
             content: row.content,
-            ...(row.toolCalls?.length
-              ? {
-                  tool_calls: row.toolCalls.map((call) => ({
-                    id: call.id,
-                    type: 'function' as const,
-                    function: { name: call.name, arguments: call.arguments },
-                  })),
-                }
-              : {}),
+            // toApiToolCall also replays provider extras such as Gemini thought signatures.
+            ...(row.toolCalls?.length ? { tool_calls: row.toolCalls.map(toApiToolCall) } : {}),
           },
         ];
       case 'tool':
