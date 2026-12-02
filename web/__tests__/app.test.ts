@@ -76,6 +76,18 @@ const fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
   });
   const route = `${method} ${url}`;
   const apiKey = (init.headers as Record<string, string> | undefined)?.['x-api-key'];
+  // Settings data is deliberately slow, to reproduce navigating away mid-load.
+  const slow = ['/api/v1/organization/system-prompt', '/api/v1/usage', '/api/v1/agent/system-prompt'];
+  if (method === 'GET' && slow.some((path) => url.startsWith(path))) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (url === '/api/v1/organization/system-prompt') return fakeResponse({ version: 1, content: 'Persona', isActive: true });
+    if (url === '/api/v1/organization/system-prompt/versions') return fakeResponse({ items: [] });
+    if (url === '/api/v1/agent/system-prompt') {
+      return fakeResponse({ rulesVersion: 'rules-v4', platformPersona: 'P', systemPrompt: 'S', organizationPromptVersion: 1 });
+    }
+    return fakeResponse({ totals: { llmCalls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0 }, byModel: [], byDay: [] });
+  }
+  if (method === 'GET' && url.startsWith('/api/v1/tickets')) return fakeResponse({ items: [] });
   if (route === 'GET /api/v1/organization' && apiKey === 'sa_gada_test_key') {
     return fakeResponse({ id: 'org-2', name: 'Gada Electronics' });
   }
@@ -278,6 +290,19 @@ describe('web console', () => {
     await waitFor(() => requests.some((r) => r.method === 'DELETE' && r.url === '/api/v1/conversations/conv-1'));
     vi.unstubAllGlobals();
     vi.stubGlobal('fetch', fetchMock);
+  });
+
+  it('a slow page finishing late never overwrites the page the user moved on to', async () => {
+    location.hash = '#settings'; // its data takes 300 ms
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.querySelector('#view .loader')).not.toBeNull(); // a loader is shown meanwhile
+    location.hash = '#tickets'; // the user moves on before Settings has loaded
+
+    await waitFor(() => text('#view').includes('Tickets and escalations'));
+    await new Promise((resolve) => setTimeout(resolve, 450)); // Settings' data arrives now
+    expect(text('#view')).toContain('Tickets and escalations');
+    expect(text('#view')).not.toContain('Could not load');
+    expect(text('#view')).not.toContain('Platform persona');
   });
 
   it('remembers a pasted organization key by name in the picker', async () => {

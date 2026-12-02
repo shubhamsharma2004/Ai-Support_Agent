@@ -43,6 +43,8 @@ const state = {
   knowledgeBases: [],
   knowledgeBaseId: null,
   pollTimer: null,
+  // Incremented on every navigation; see render().
+  renderSeq: 0,
 };
 
 // ---------------------------------------------------------------- helpers
@@ -349,22 +351,57 @@ const VIEWS = {
   settings: renderSettings,
 };
 
+/** Thrown inside a page that was left before its data arrived; it just stops quietly. */
+class StaleRender extends Error {}
+
+/**
+ * Shows a page. Navigation can happen while the previous page is still loading (slow
+ * requests), so every render gets a sequence number and only the newest one may draw:
+ * an older render that finishes later is discarded instead of overwriting the current page.
+ */
 async function render() {
   stopPolling();
+  const seq = ++state.renderSeq;
   const view = location.hash.slice(1);
   state.view = view in VIEWS ? view : 'chat';
   document.querySelectorAll('.sidebar a[data-view]').forEach((link) => {
     link.classList.toggle('active', link.dataset.view === state.view);
   });
   if (!state.org) return;
-  // Immediate feedback: the old page is replaced at once instead of staying frozen while
-  // the new page's data loads.
-  $('#view').replaceChildren(el('p', { class: 'empty' }, 'Loading...'));
+
+  // Immediate feedback instead of a frozen page while the data loads.
+  $('#view').replaceChildren(loader());
+  // Pages draw through this root; once a newer render has started, drawing stops the old one.
+  const root = {
+    replaceChildren: (...nodes) => {
+      if (seq !== state.renderSeq) throw new StaleRender();
+      $('#view').replaceChildren(...nodes);
+    },
+  };
   try {
-    await VIEWS[state.view]($('#view'));
+    await VIEWS[state.view](root);
   } catch (err) {
-    $('#view').replaceChildren(el('p', { class: 'empty' }, `Could not load this page: ${err.message}`));
+    if (err instanceof StaleRender || seq !== state.renderSeq) return;
+    $('#view').replaceChildren(
+      el(
+        'div',
+        { class: 'empty' },
+        el('p', {}, `Could not load this page: ${err.message}`),
+        el('button', { onclick: () => render() }, 'Retry'),
+      ),
+    );
   }
+}
+
+/** Spinner for slow loads; after a while explains the most common reason. */
+function loader(label = 'Loading...') {
+  const node = el('div', { class: 'loader', role: 'status' }, el('span', { class: 'spinner', 'aria-hidden': 'true' }), el('span', {}, label));
+  setTimeout(() => {
+    if (node.isConnected) {
+      node.append(el('span', { class: 'small' }, 'Still loading... the free database pauses when idle and can take a few seconds to wake up.'));
+    }
+  }, 8_000);
+  return node;
 }
 
 function stopPolling() {
@@ -495,6 +532,7 @@ async function openConversation(conversationId) {
   const thread = $('#thread');
   const header = $('#chat-header');
   const suggestions = $('#suggestions');
+  if (!thread || !header || !suggestions) return; // the chat page is no longer shown
 
   if (!conversationId) {
     header.replaceChildren(conversationsToggle(), el('strong', {}, 'New conversation'));
@@ -507,9 +545,12 @@ async function openConversation(conversationId) {
     return;
   }
 
-  const conversation = await api(`/api/v1/conversations/${conversationId}`);
-  renderChatHeader(conversation);
+  thread.replaceChildren(loader('Loading conversation...'));
   suggestions.replaceChildren();
+  const conversation = await api(`/api/v1/conversations/${conversationId}`);
+  // The user may have opened another conversation (or page) while this one was loading.
+  if (!thread.isConnected || state.conversationId !== conversationId) return;
+  renderChatHeader(conversation);
   thread.replaceChildren();
 
   // Rebuild the thread from stored messages: tool calls become activity lines, and each
@@ -542,7 +583,7 @@ async function openConversation(conversationId) {
 }
 
 function renderChatHeader(conversation) {
-  $('#chat-header').replaceChildren(
+  $('#chat-header')?.replaceChildren(
     conversationsToggle(),
     el('strong', { class: 'conversation-title' }, conversation.title ?? 'Conversation'),
     badge(conversation.status),
@@ -811,7 +852,9 @@ async function loadOrders() {
     panel.hidden = true;
     return;
   }
+  panel.replaceChildren(loader('Loading orders...'));
   const details = await api(`/api/v1/customers/${customer.id}`);
+  if (!panel.isConnected) return; // left the page while loading
   const defaultCurrency = details.orders[0]?.currency ?? 'USD';
 
   panel.replaceChildren(
@@ -998,7 +1041,11 @@ async function loadDocuments() {
     container.replaceChildren(el('p', { class: 'empty' }, 'Create a knowledge base first.'));
     return;
   }
+  // Spinner only on the first load; status refreshes update the table in place.
+  if (!container.querySelector('table')) container.replaceChildren(loader('Loading documents...'));
   const documents = (await api(`/api/v1/knowledge-bases/${state.knowledgeBaseId}/documents`)).items;
+  // Left the page meanwhile: don't draw, and don't schedule another status refresh.
+  if (!container.isConnected) return;
   container.replaceChildren(
     documents.length
       ? tableWrap(el(
@@ -1219,18 +1266,22 @@ async function renderTickets(root) {
 }
 
 async function loadTickets() {
+  const container = $('#tickets');
+  if (!container) return;
   const form = $('#view form');
   const params = new URLSearchParams();
   if (form?.status.value) params.set('status', form.status.value);
   if (form?.kind.value) params.set('kind', form.kind.value);
+  container.replaceChildren(loader('Loading tickets...'));
   const [ticketList, customerList] = await Promise.all([
     api(`/api/v1/tickets?${params}`),
     cachedApi('/api/v1/customers'),
   ]);
+  if (!container.isConnected) return; // left the page while loading
   const tickets = ticketList.items;
   const customers = new Map(customerList.items.map((c) => [c.id, c]));
 
-  $('#tickets').replaceChildren(
+  container.replaceChildren(
     tickets.length
       ? tableWrap(el(
           'table',
