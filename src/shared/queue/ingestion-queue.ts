@@ -1,4 +1,5 @@
 import { Queue, type JobsOptions } from 'bullmq';
+import type { Redis } from 'ioredis';
 import { logger } from '../logger/logger.js';
 import { withTimeout } from '../utils/with-timeout.js';
 import { createQueueConnection } from './connection.js';
@@ -25,12 +26,16 @@ const ENQUEUE_TIMEOUT_MS = 5_000;
 
 // Created on first use, so importing this module (e.g. in tests) never opens a connection.
 let queue: Queue<IngestionJobData> | undefined;
+let connection: Redis | undefined;
 
 function getQueue(): Queue<IngestionJobData> {
-  queue ??= new Queue<IngestionJobData>(INGESTION_QUEUE_NAME, {
-    connection: createQueueConnection('producer'),
-    defaultJobOptions: INGESTION_JOB_OPTIONS,
-  });
+  if (!queue) {
+    connection = createQueueConnection('producer');
+    queue = new Queue<IngestionJobData>(INGESTION_QUEUE_NAME, {
+      connection,
+      defaultJobOptions: INGESTION_JOB_OPTIONS,
+    });
+  }
   return queue;
 }
 
@@ -58,4 +63,9 @@ export async function removeIngestionJob(documentId: string): Promise<void> {
 
 export async function closeIngestionQueue(): Promise<void> {
   await queue?.close();
+  // BullMQ doesn't close a connection it was given, and an open socket keeps the process
+  // alive (scripts like the seed would never exit), so it is closed here explicitly.
+  await connection?.quit().catch(() => connection?.disconnect());
+  queue = undefined;
+  connection = undefined;
 }
