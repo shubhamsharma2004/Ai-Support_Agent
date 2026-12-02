@@ -22,7 +22,7 @@ interface DemoOrder {
 interface DemoOrg {
   name: string;
   slug: string;
-  /** Fixed, well-known keys so the README walkthrough works. Local development only. */
+  /** Fixed, well-known keys so demos and the web console work out of the box. Local development only. */
   apiKey: string;
   systemPrompt: string;
   knowledgeBase: { name: string; description: string };

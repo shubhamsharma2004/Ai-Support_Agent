@@ -12,7 +12,7 @@ import { seedDemoData, type SeededOrg } from './seed-demo-data.js';
 
 const SAMPLE_DATA_DIR = new URL('../sample-data/', import.meta.url);
 
-// The demo API keys are public (they are in the README), so never seed them into production.
+// The demo API keys are public (they are in the source code), so never seed them into production.
 if (env.NODE_ENV === 'production') {
   console.error('Refusing to seed demo data when NODE_ENV=production');
   process.exit(1);
