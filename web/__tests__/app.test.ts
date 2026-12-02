@@ -64,11 +64,16 @@ function streamResponse(text: string) {
   };
 }
 
-const requests: { method: string; url: string; headers: Record<string, string> }[] = [];
+const requests: { method: string; url: string; headers: Record<string, string>; body?: unknown }[] = [];
 
 const fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
   const method = init.method ?? 'GET';
-  requests.push({ method, url, headers: (init.headers ?? {}) as Record<string, string> });
+  requests.push({
+    method,
+    url,
+    headers: (init.headers ?? {}) as Record<string, string>,
+    body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+  });
   const route = `${method} ${url}`;
   const apiKey = (init.headers as Record<string, string> | undefined)?.['x-api-key'];
   if (route === 'GET /api/v1/organization' && apiKey === 'sa_gada_test_key') {
@@ -76,6 +81,13 @@ const fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
   }
   if (route === 'GET /api/v1/organization') return fakeResponse({ id: 'org-1', name: 'Acme Gadgets' });
   if (route === 'GET /api/v1/customers') return fakeResponse({ items: [ALEX] });
+  if (route === 'GET /api/v1/customers/cust-1') return fakeResponse({ ...ALEX, orders: [] });
+  if (route === 'POST /api/v1/customers') {
+    return fakeResponse({ id: 'cust-2', name: 'Rohan Mehta', email: 'rohan@example.com', phone: null }, 201);
+  }
+  if (route === 'POST /api/v1/customers/cust-1/orders') {
+    return fakeResponse({ id: 'o1', orderNumber: 'GE-5001', totalCents: 4_299_900, currency: 'INR', items: [] }, 201);
+  }
   if (route.startsWith('GET /api/v1/conversations?')) return fakeResponse({ items: [conversation] });
   if (route === 'GET /api/v1/conversations/conv-1') return fakeResponse(conversation);
   if (route === 'POST /api/v1/conversations/conv-1/messages/stream') {
@@ -221,6 +233,37 @@ describe('web console', () => {
     // The knowledge base list came from sessionStorage; document statuses were fetched again.
     expect(kbListRequests()).toBe(before);
     expect(requests.filter((r) => r.url.endsWith('/documents')).length).toBeGreaterThan(1);
+  });
+
+  it('adds a customer and an order (prices typed in rupees are sent as paise)', async () => {
+    location.hash = '#customers';
+    const customerForm = await waitFor(
+      () => document.querySelector<HTMLInputElement>('input[name="customerName"]')?.form,
+    );
+    (customerForm.elements.namedItem('customerName') as HTMLInputElement).value = 'Rohan Mehta';
+    (customerForm.elements.namedItem('email') as HTMLInputElement).value = 'rohan@example.com';
+    customerForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await waitFor(() => requests.some((r) => r.method === 'POST' && r.url === '/api/v1/customers'));
+    expect(requests.find((r) => r.method === 'POST' && r.url === '/api/v1/customers')?.body).toEqual({
+      name: 'Rohan Mehta',
+      email: 'rohan@example.com',
+    });
+
+    const orderForm = await waitFor(() => document.querySelector<HTMLFormElement>('.order-form'));
+    const field = (name: string) => orderForm.elements.namedItem(name) as HTMLInputElement;
+    field('orderNumber').value = 'GE-5001';
+    field('itemName').value = 'Smart TV 55 inch';
+    field('unitPrice').value = '42999';
+    field('currency').value = 'INR';
+    orderForm.dispatchEvent(new Event('submit', { cancelable: true }));
+
+    const post = await waitFor(() => requests.find((r) => r.url === '/api/v1/customers/cust-1/orders'));
+    expect(post.body).toMatchObject({
+      orderNumber: 'GE-5001',
+      status: 'processing',
+      currency: 'INR',
+      items: [{ name: 'Smart TV 55 inch', quantity: 1, unitPriceCents: 4_299_900 }],
+    });
   });
 
   it('remembers a pasted organization key by name in the picker', async () => {

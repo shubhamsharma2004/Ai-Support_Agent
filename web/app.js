@@ -341,7 +341,13 @@ async function switchTenant(apiKey) {
 
 // ---------------------------------------------------------------- routing
 
-const VIEWS = { chat: renderChat, knowledge: renderKnowledge, tickets: renderTickets, settings: renderSettings };
+const VIEWS = {
+  chat: renderChat,
+  customers: renderCustomers,
+  knowledge: renderKnowledge,
+  tickets: renderTickets,
+  settings: renderSettings,
+};
 
 async function render() {
   stopPolling();
@@ -435,11 +441,13 @@ async function renderChat(root) {
   if (!state.customerId) {
     $('#thread').replaceChildren(
       el(
-        'p',
+        'div',
         { class: 'empty' },
-        'This organization has no customers yet. Customers and orders are mock data created by npm run db:seed for the demo organizations; use Knowledge base > Test retrieval to try this organization\'s documents.',
+        el('p', {}, 'This organization has no customers yet. Add one to chat as them (and give them orders the agent can look up).'),
+        el('button', { class: 'primary', onclick: () => (location.hash = '#customers') }, 'Add a customer'),
       ),
     );
+    $('.chat-side').hidden = true;
     $('#composer').hidden = true;
     return;
   }
@@ -685,6 +693,191 @@ async function streamReply(conversationId, message, thread) {
 function currentConversation() {
   const conversation = state.conversations.find((c) => c.id === state.conversationId);
   return conversation ? { title: conversation.title } : {};
+}
+
+// ---------------------------------------------------------------- customers view
+
+const ORDER_STATUSES = ['pending', 'processing', 'shipped', 'delivered', 'cancelled', 'refunded'];
+
+function formatMoney(cents, currency) {
+  try {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(cents / 100);
+  } catch {
+    return `${(cents / 100).toFixed(2)} ${currency}`;
+  }
+}
+
+async function renderCustomers(root) {
+  state.customers = (await cachedApi('/api/v1/customers')).items;
+  if (!state.customers.some((c) => c.id === state.customerId)) {
+    state.customerId = state.customers[0]?.id ?? null;
+  }
+
+  root.replaceChildren(
+    el(
+      'section',
+      { class: 'panel' },
+      el('h2', {}, 'Customers'),
+      el('p', { class: 'muted small' }, 'Mock shop data for the demo: the agent\'s get_customer_details and get_order_status tools read these customers and their orders.'),
+      el(
+        'form',
+        { class: 'row', onsubmit: addCustomer },
+        el('input', { name: 'customerName', placeholder: 'Name', required: true, maxLength: 100 }),
+        el('input', { name: 'email', type: 'email', placeholder: 'Email', required: true, maxLength: 254 }),
+        el('input', { name: 'phone', placeholder: 'Phone (optional)', maxLength: 30 }),
+        el('button', { class: 'primary', type: 'submit' }, 'Add customer'),
+      ),
+      state.customers.length
+        ? tableWrap(
+            el(
+              'table',
+              {},
+              el('thead', {}, el('tr', {}, ['Name', 'Email', 'Phone', ''].map((h) => el('th', {}, h)))),
+              el(
+                'tbody',
+                {},
+                state.customers.map((customer) =>
+                  el(
+                    'tr',
+                    {},
+                    el('td', {}, customer.id === state.customerId ? el('strong', {}, customer.name) : customer.name),
+                    el('td', {}, customer.email),
+                    el('td', {}, customer.phone ?? ''),
+                    el(
+                      'td',
+                      { class: 'row' },
+                      el('button', { onclick: () => selectCustomer(customer.id) }, 'Orders'),
+                      el('button', { onclick: () => chatAs(customer.id) }, 'Chat as'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : el('p', { class: 'empty' }, 'No customers yet. Add the first one above.'),
+    ),
+    el('section', { class: 'panel', id: 'orders-panel' }),
+  );
+  await loadOrders();
+}
+
+function selectCustomer(customerId) {
+  state.customerId = customerId;
+  return render();
+}
+
+function chatAs(customerId) {
+  state.customerId = customerId;
+  state.conversationId = null;
+  location.hash = '#chat';
+}
+
+async function addCustomer(event) {
+  event.preventDefault();
+  const form = event.target;
+  try {
+    const customer = await api('/api/v1/customers', {
+      method: 'POST',
+      body: {
+        name: form.customerName.value.trim(),
+        email: form.email.value.trim(),
+        ...(form.phone.value.trim() ? { phone: form.phone.value.trim() } : {}),
+      },
+    });
+    invalidateCache('/api/v1/customers');
+    state.customerId = customer.id;
+    toast(`${customer.name} added`);
+    await render();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function loadOrders() {
+  const panel = $('#orders-panel');
+  if (!panel) return;
+  const customer = state.customers.find((c) => c.id === state.customerId);
+  if (!customer) {
+    panel.hidden = true;
+    return;
+  }
+  const details = await api(`/api/v1/customers/${customer.id}`);
+  const defaultCurrency = details.orders[0]?.currency ?? 'USD';
+
+  panel.replaceChildren(
+    el('div', { class: 'row' }, el('h2', {}, `Orders of ${customer.name}`), el('span', { class: 'spacer' }), el('button', { onclick: () => chatAs(customer.id) }, `Chat as ${customer.name}`)),
+    details.orders.length
+      ? tableWrap(
+          el(
+            'table',
+            {},
+            el('thead', {}, el('tr', {}, ['Order', 'Status', 'Items', 'Total', 'Shipping', 'Estimated delivery'].map((h) => el('th', {}, h)))),
+            el(
+              'tbody',
+              {},
+              details.orders.map((order) =>
+                el(
+                  'tr',
+                  {},
+                  el('td', {}, el('strong', {}, order.orderNumber), el('div', { class: 'small muted' }, formatDate(order.placedAt))),
+                  el('td', {}, badge(order.status, order.status === 'delivered' ? 'ok' : order.status)),
+                  el('td', { class: 'small' }, order.items.map((item) => `${item.quantity} x ${item.name}`).join(', ')),
+                  el('td', {}, formatMoney(order.totalCents, order.currency)),
+                  el('td', { class: 'small' }, [order.carrier, order.trackingNumber].filter(Boolean).join(' · ')),
+                  el('td', { class: 'small' }, order.estimatedDelivery ?? ''),
+                ),
+              ),
+            ),
+          ),
+        )
+      : el('p', { class: 'muted' }, 'No orders yet.'),
+    el('h3', {}, 'Add an order'),
+    el(
+      'form',
+      { class: 'order-form', onsubmit: (event) => addOrder(event, customer.id) },
+      el('input', { name: 'orderNumber', placeholder: 'Order number, e.g. GE-5001', required: true, maxLength: 40 }),
+      el('select', { name: 'status', 'aria-label': 'Status' }, ORDER_STATUSES.map((s) => el('option', { value: s, selected: s === 'processing' }, s))),
+      el('input', { name: 'itemName', placeholder: 'Item, e.g. Smart TV 55 inch', required: true, maxLength: 200 }),
+      el('input', { name: 'quantity', type: 'number', min: '1', value: '1', required: true, 'aria-label': 'Quantity' }),
+      el('input', { name: 'unitPrice', type: 'number', min: '0', step: '0.01', placeholder: 'Unit price', required: true }),
+      el('input', { name: 'currency', value: defaultCurrency, maxLength: 3, required: true, 'aria-label': 'Currency', title: '3-letter code, e.g. INR or USD' }),
+      el('input', { name: 'carrier', placeholder: 'Carrier (optional)', maxLength: 50 }),
+      el('input', { name: 'trackingNumber', placeholder: 'Tracking number (optional)', maxLength: 60 }),
+      el('input', { name: 'estimatedDelivery', type: 'date', 'aria-label': 'Estimated delivery' }),
+      el('button', { class: 'primary', type: 'submit' }, 'Add order'),
+    ),
+  );
+}
+
+async function addOrder(event, customerId) {
+  event.preventDefault();
+  const form = event.target;
+  const optional = (value) => (value.trim() ? value.trim() : undefined);
+  try {
+    const order = await api(`/api/v1/customers/${customerId}/orders`, {
+      method: 'POST',
+      body: {
+        orderNumber: form.orderNumber.value.trim(),
+        status: form.status.value,
+        currency: form.currency.value.trim(),
+        items: [
+          {
+            name: form.itemName.value.trim(),
+            quantity: Number(form.quantity.value),
+            // Prices are typed in rupees/dollars; the API stores integer paise/cents.
+            unitPriceCents: Math.round(Number(form.unitPrice.value) * 100),
+          },
+        ],
+        carrier: optional(form.carrier.value),
+        trackingNumber: optional(form.trackingNumber.value),
+        estimatedDelivery: optional(form.estimatedDelivery.value),
+      },
+    });
+    toast(`Order ${order.orderNumber} added (${formatMoney(order.totalCents, order.currency)})`);
+    await loadOrders();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 // ---------------------------------------------------------------- knowledge base view

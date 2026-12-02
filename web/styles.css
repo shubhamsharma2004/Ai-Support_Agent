@@ -38,6 +38,9 @@
 
 * { box-sizing: border-box; }
 
+/* The hidden attribute must win over display rules such as .composer { display: flex }. */
+[hidden] { display: none !important; }
+
 /* App shell: header on top, the rest fills the viewport exactly. dvh follows the visible
    height on phones (browser bars appearing/disappearing). */
 html, body { height: 100%; }
@@ -230,6 +233,14 @@ td .error-text { color: var(--danger); font-size: 12px; }
 .composer textarea { min-height: 42px; max-height: 160px; resize: none; overflow-y: auto; }
 .suggestions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; }
 .suggestions button { font-size: 12px; padding: 4px 10px; border-radius: 999px; }
+
+/* ---------- Customers ---------- */
+
+.order-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
 
 /* ---------- Knowledge base ---------- */
 
