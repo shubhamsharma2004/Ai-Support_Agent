@@ -103,6 +103,12 @@ SHA-256 hash is stored. The seed script creates two organizations with fixed dem
 | `GET` | `/api/v1/tickets/:ticketId` | tenant | One ticket |
 | `PATCH` | `/api/v1/tickets/:ticketId` | tenant | Update a ticket's status |
 | `GET` | `/api/v1/tools` | tenant | The tool definitions the LLM receives |
+| `POST` | `/api/v1/conversations` | tenant | Start a conversation for a customer |
+| `GET` | `/api/v1/conversations` | tenant | List conversations (`?customerId=`) |
+| `GET` | `/api/v1/conversations/:conversationId` | tenant | A conversation with its full message history and summary |
+| `PATCH` | `/api/v1/conversations/:conversationId` | tenant | Close or reopen a conversation |
+| `POST` | `/api/v1/conversations/:conversationId/messages` | tenant | **Chat**: send a message, get the agent's reply (rate limited) |
+| `GET` | `/api/v1/usage` | tenant | Token usage totals, by model and by day (`?from=&to=`) |
 
 Uploads are limited to `.pdf` and `.txt` files of up to `MAX_UPLOAD_MB` (10 MB by default).
 The file's bytes are checked, not just its name. Uploading the same file twice to one

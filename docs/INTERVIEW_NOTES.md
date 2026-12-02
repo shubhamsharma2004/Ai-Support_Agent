@@ -10,7 +10,7 @@ I update this file at the end of every phase.
 | 3. Documents + ingestion worker | Done |
 | 4. LLM client + retrieval | Done |
 | 5. Tools + agent loop | Done |
-| 6. Conversations, memory, rate limiting, usage | Pending |
+| 6. Conversations, memory, rate limiting, usage | Done |
 | 7. Tests, docs, bonus | Pending |
 
 ---
@@ -585,6 +585,78 @@ a request. `create_support_ticket` and `escalate_to_human` are marked `idempoten
 
 On top of that, `escalate_to_human` keeps at most one open escalation per conversation,
 so three "get me a human!" messages with different wording create one ticket.
+
+---
+
+## 6. Conversations, memory, rate limiting and usage (Phase 6)
+
+### One chat turn (`POST /conversations/:id/messages`)
+
+1. Validate the body (message 1–4,000 chars), then check the rate limits.
+2. Load the conversation (scoped to the org; closed conversations are refused with 409).
+3. In parallel: the org, its active prompt version, the customer, and the **memory**.
+4. Run the agent (Phase 5).
+5. Store the **whole turn in one transaction**: user message, assistant tool calls, tool
+   results and the final reply; set status `escalated` if the agent escalated; set the title
+   from the first message.
+6. Log the turn's token usage and return `{ reply, citations, toolsUsed, usage, escalated }`.
+
+If the agent fails (e.g. every LLM provider is down), nothing is stored and the client
+gets a 502. It can resend the same message without leaving a half-turn in the history.
+
+### Memory: a sliding window plus a rolling summary
+
+LLMs have no memory between calls; we send the history every time. Sending *all* of it
+would grow cost and latency with every message and eventually overflow the context window.
+
+- Messages are sent **raw** until more than `SUMMARY_TRIGGER_MESSAGES` (24) have piled up
+  since the last summary.
+- Then everything except the last `MEMORY_WINDOW_MESSAGES` (12) is **summarized** by one LLM
+  call (previous summary + the older messages -> new summary, max ~150 words) and stored in
+  `conversation_summaries` with a pointer to the last message it covers.
+- The next prompt is `[system rules] [summary] [the last ~12 messages] [new message]`. The
+  context size stays roughly constant however long the conversation runs, and nothing is
+  dropped without first being summarized.
+- **The window always starts at a user message.** The OpenAI format requires every `tool`
+  message to follow the assistant message that requested it; cutting a turn in half would
+  make the API reject the request.
+- Tool calls and results are stored and replayed too, so the model remembers it already
+  looked up ORD-1002 or created a ticket.
+- If summarization fails, the chat still works with the recent window, and the next turn tries
+  to summarize again.
+- Messages are ordered by an identity column `seq`, not `created_at`: all messages saved in
+  one transaction share the same `now()` timestamp.
+- The full history stays in Postgres; the summary only affects what is *sent* to the LLM.
+
+### Rate limiting
+
+- Two limits on the chat endpoint: **per conversation** (10/min, stops one chat window
+  flooding the LLM) and **per organization** (120/min, so one tenant can't use up the shared
+  LLM quota).
+- **Fixed-window counter in Redis**: `INCR key` + `EXPIRE key 60 NX`. Redis is shared by all
+  API instances, so the limit holds across the cluster; an in-memory counter would be per
+  process.
+- Responses carry `RateLimit-Limit/Remaining/Reset`, and a 429 carries `Retry-After`.
+- **Fails open**: if Redis is down, requests are allowed and a warning is logged. For a
+  support chat, briefly losing rate limiting is better than refusing every customer.
+- Trade-off: a fixed window allows a burst at the window edge (up to 2x for a moment). A
+  sliding window or token bucket fixes that at the cost of more Redis work; not worth it here.
+
+### Token usage tracking
+
+- Every assistant message stores the model and the prompt/completion/total tokens of the LLM
+  call that produced it, plus the prompt version.
+- Each turn's total usage is logged as structured JSON (org, conversation, tools used,
+  iterations), ready for a log-based dashboard.
+- `GET /api/v1/usage?from=&to=` sums it per org: totals, by model, by day. It is computed
+  from the messages table, so there is no separate counter that could drift.
+
+### Known limitation
+
+Two messages sent to the **same** conversation at the same moment each build their context
+without the other, and both turns are stored. A UI sends one message at a time, so this is
+rare. A per-conversation lock (e.g. a Redis lock held while the agent runs) would serialize
+them.
 
 ---
 
