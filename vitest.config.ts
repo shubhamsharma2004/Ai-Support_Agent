@@ -12,6 +12,7 @@ export default defineConfig({
       LOG_LEVEL: 'silent',
       DATABASE_URL: 'postgres://support:support@localhost:5432/support_agent_test',
       REDIS_URL: 'redis://localhost:6379/1',
+      ADMIN_API_KEY: 'test-admin-key-0123456789abcdef',
       LLM_BASE_URL: 'http://llm.test/v1',
       LLM_API_KEY: 'test-key',
       LLM_MODEL: 'test-model',

@@ -4,6 +4,7 @@ import { parseEnv } from '../env.js';
 const validEnv = {
   DATABASE_URL: 'postgres://u:p@localhost:5432/db',
   REDIS_URL: 'redis://localhost:6379',
+  ADMIN_API_KEY: 'admin-key-at-least-24-characters',
   LLM_BASE_URL: 'https://llm.example.com/v1',
   LLM_API_KEY: 'key',
   LLM_MODEL: 'model',

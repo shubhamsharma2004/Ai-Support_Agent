@@ -22,6 +22,10 @@ export const envSchema = z
     DATABASE_URL: z.url(),
     REDIS_URL: z.url(),
 
+    // Platform-operator secret for /api/v1/admin routes (creating tenants). Long enough
+    // that guessing is impractical.
+    ADMIN_API_KEY: z.string().min(24, 'ADMIN_API_KEY must be at least 24 characters'),
+
     // Model names are never hardcoded: they come from the provider consoles via env.
     LLM_BASE_URL: z.url(),
     LLM_API_KEY: z.string().min(1),
