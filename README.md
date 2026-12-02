@@ -69,7 +69,7 @@ console into `.env`.
 | `EMBEDDING_PROVIDER` | no | `gemini` (default) or `ollama` |
 | `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_API_KEY` | yes / yes / no | Embedding model; the key defaults to `LLM_API_KEY` |
 | `EMBEDDING_DIM` | no | 768; must match the `vector(768)` column |
-| `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | 5 and 0.6; tune the threshold with `npm run eval:retrieval` |
+| `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | 5 and 0.5 (measured for `gemini-embedding-001`); re-tune with `npm run eval:retrieval` when changing models |
 | `MEMORY_WINDOW_MESSAGES`, `SUMMARY_TRIGGER_MESSAGES` | no | 12 and 24 |
 | `CHAT_RATE_LIMIT_PER_CONVERSATION`, `CHAT_RATE_LIMIT_PER_ORG` | no | 10 and 120 messages per minute |
 | `UPLOAD_DIR`, `MAX_UPLOAD_MB`, `INGESTION_CONCURRENCY`, `EMBEDDING_BATCH_SIZE` | no | Uploads and worker tuning |

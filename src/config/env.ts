@@ -50,7 +50,9 @@ export const envSchema = z
     // Retrieval: how many chunks to return and the minimum cosine similarity (0..1) a chunk
     // needs to count as relevant. Below the threshold the agent says it doesn't know.
     RETRIEVAL_TOP_K: z.coerce.number().int().min(1).max(20).default(5),
-    RETRIEVAL_MIN_SCORE: z.coerce.number().min(0).max(1).default(0.6),
+    // 0.5 measured with gemini-embedding-001 (npm run eval:retrieval): relevant chunks score
+    // ~0.54-0.73, unrelated questions ~0.35-0.45. Re-tune when changing the embedding model.
+    RETRIEVAL_MIN_SCORE: z.coerce.number().min(0).max(1).default(0.5),
 
     // Conversation memory: the last N messages are sent raw; once more than
     // SUMMARY_TRIGGER messages are unsummarized, the older ones are folded into a summary.
