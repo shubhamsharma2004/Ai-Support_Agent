@@ -2,7 +2,19 @@ import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { healthRouter } from './features/health/health.routes.js';
-import { errorHandler, httpLogger, notFoundHandler, requestId } from './shared/middleware/index.js';
+import {
+  currentOrganizationRouter,
+  organizationsAdminRouter,
+} from './features/organizations/organizations.routes.js';
+import { organizationsService } from './features/organizations/organizations.service.js';
+import {
+  errorHandler,
+  httpLogger,
+  notFoundHandler,
+  requestId,
+  requireAdmin,
+  resolveTenant,
+} from './shared/middleware/index.js';
 
 /**
  * Builds the Express app without starting a server, so tests can drive it
@@ -23,6 +35,13 @@ export function createApp(): Express {
 
   // Infra endpoints stay unversioned; business APIs live under /api/v1.
   app.use(healthRouter);
+
+  // This file is the composition root: the only place where shared middleware is
+  // connected to feature services.
+  const tenant = resolveTenant(organizationsService.authenticate);
+
+  app.use('/api/v1/admin/organizations', requireAdmin, organizationsAdminRouter);
+  app.use('/api/v1/organization', tenant, currentOrganizationRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
