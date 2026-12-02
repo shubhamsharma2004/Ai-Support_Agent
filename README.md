@@ -121,5 +121,5 @@ web/                    Web console
 scripts/                Seed, retrieval evaluation, Postman generator
 sample-data/            Sample knowledge base documents
 test/                   Test helpers
-docs/                   Architecture, API reference, interview notes, Postman collection
+docs/                   Architecture, API reference, Postman collection
 ```
