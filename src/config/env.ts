@@ -1,0 +1,69 @@
+import { config as loadDotenv } from 'dotenv';
+import { z } from 'zod';
+
+// Real environment variables always win over .env (dotenv never overrides),
+// so tests and containers can inject their own values.
+loadDotenv({ quiet: true });
+
+// .env files produce "" for unset keys; treat that as "not provided" so optional
+// values really are optional instead of being empty strings.
+const emptyToUndefined = (value: unknown) => (value === '' ? undefined : value);
+const optionalString = z.preprocess(emptyToUndefined, z.string().optional());
+const optionalUrl = z.preprocess(emptyToUndefined, z.url().optional());
+
+export const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().positive().default(3000),
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('info'),
+
+    DATABASE_URL: z.url(),
+    REDIS_URL: z.url(),
+
+    // Model names are never hardcoded: they come from the provider consoles via env.
+    LLM_BASE_URL: z.url(),
+    LLM_API_KEY: z.string().min(1),
+    LLM_MODEL: z.string().min(1),
+
+    FALLBACK_LLM_BASE_URL: optionalUrl,
+    FALLBACK_LLM_API_KEY: optionalString,
+    FALLBACK_LLM_MODEL: optionalString,
+
+    EMBEDDING_PROVIDER: z.enum(['gemini', 'ollama']).default('gemini'),
+    EMBEDDING_BASE_URL: z.url(),
+    // Optional because Gemini embeddings can reuse LLM_API_KEY and Ollama needs no key.
+    EMBEDDING_API_KEY: optionalString,
+    EMBEDDING_MODEL: z.string().min(1),
+    // Must match the vector(N) column size in the database schema.
+    EMBEDDING_DIM: z.coerce.number().int().positive().default(768),
+  })
+  .superRefine((env, ctx) => {
+    // A half-configured fallback is a silent misconfiguration; fail at boot instead.
+    const fallbackParts = [
+      env.FALLBACK_LLM_BASE_URL,
+      env.FALLBACK_LLM_API_KEY,
+      env.FALLBACK_LLM_MODEL,
+    ];
+    if (env.FALLBACK_LLM_API_KEY && fallbackParts.some((part) => !part)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['FALLBACK_LLM_MODEL'],
+        message: 'FALLBACK_LLM_BASE_URL and FALLBACK_LLM_MODEL are required when FALLBACK_LLM_API_KEY is set',
+      });
+    }
+  });
+
+export type Env = z.infer<typeof envSchema>;
+
+export function parseEnv(raw: NodeJS.ProcessEnv): Env {
+  const result = envSchema.safeParse(raw);
+  if (!result.success) {
+    // Fail fast at startup with a readable list, rather than crashing later mid-request.
+    throw new Error(`Invalid environment configuration:\n${z.prettifyError(result.error)}`);
+  }
+  return result.data;
+}
+
+export const env = parseEnv(process.env);
