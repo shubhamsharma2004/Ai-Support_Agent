@@ -1071,7 +1071,8 @@ async function createOrganization(event) {
   try {
     const created = await api('/api/v1/admin/organizations', {
       method: 'POST',
-      headers: { 'x-api-key': '', 'x-admin-key': form.adminKey.value },
+      // Trimmed: a space copied along with the key would otherwise give a confusing 401.
+      headers: { 'x-api-key': '', 'x-admin-key': form.adminKey.value.trim() },
       body: { name: form.orgName.value.trim() },
     });
     output.replaceChildren(
@@ -1081,7 +1082,11 @@ async function createOrganization(event) {
     );
     form.reset();
   } catch (err) {
-    output.replaceChildren(el('p', { class: 'error-text' }, err.message));
+    const hint =
+      err.status === 401
+        ? ' Check the ADMIN_API_KEY in .env, and restart the API after changing it (it reads .env only at startup).'
+        : '';
+    output.replaceChildren(el('p', { class: 'error-text' }, err.message + hint));
   }
 }
 
