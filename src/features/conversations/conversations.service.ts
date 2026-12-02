@@ -150,6 +150,11 @@ export function createConversationsService(deps: ConversationsDeps) {
       return toConversationDto(row);
     },
 
+    async delete(orgId: string, conversationId: string): Promise<void> {
+      const deleted = await repo.delete(orgId, conversationId);
+      if (!deleted) throw notFound();
+    },
+
     /** Throws 404/409 unless the conversation exists in this org and accepts messages. */
     async assertCanChat(orgId: string, conversationId: string): Promise<ConversationRow> {
       const conversation = await getOwned(orgId, conversationId);

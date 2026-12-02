@@ -135,6 +135,14 @@ describe('customers and tickets API', () => {
     expect(invalid.status).toBe(400);
   });
 
+  it('deletes a ticket, only within the same org', async () => {
+    expect((await request(app).delete(`/api/v1/tickets/${ticketId}`).set('x-api-key', evergreen.apiKey)).status).toBe(404);
+
+    const res = await request(app).delete(`/api/v1/tickets/${ticketId}`).set('x-api-key', acme.apiKey);
+    expect(res.status).toBe(204);
+    expect((await request(app).get(`/api/v1/tickets/${ticketId}`).set('x-api-key', acme.apiKey)).status).toBe(404);
+  });
+
   it("hides one org's customers and tickets from another", async () => {
     const auth = { 'x-api-key': evergreen.apiKey };
     expect((await request(app).get('/api/v1/customers').set(auth)).body.items).toEqual([]);

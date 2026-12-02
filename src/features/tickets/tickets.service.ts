@@ -84,6 +84,11 @@ export const ticketsService = {
     return toDto(row);
   },
 
+  async delete(orgId: string, ticketId: string): Promise<void> {
+    const deleted = await repo.delete(orgId, ticketId);
+    if (!deleted) throw notFound();
+  },
+
   async updateStatus(orgId: string, ticketId: string, status: TicketStatus): Promise<TicketDto> {
     const row = await repo.updateStatus(orgId, ticketId, status);
     if (!row) throw notFound();

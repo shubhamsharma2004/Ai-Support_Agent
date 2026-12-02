@@ -1002,6 +1002,30 @@
           }
         },
         {
+          "name": "Delete a conversation with its messages and memory (its tickets are kept)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "x-api-key",
+                "value": "{{apiKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/conversations/{{conversationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "conversations",
+                "{{conversationId}}"
+              ]
+            }
+          }
+        },
+        {
           "name": "Chat: send a message and get the agent reply",
           "request": {
             "method": "POST",
@@ -1129,6 +1153,30 @@
           "name": "One ticket",
           "request": {
             "method": "GET",
+            "header": [
+              {
+                "key": "x-api-key",
+                "value": "{{apiKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/tickets/{{ticketId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "tickets",
+                "{{ticketId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete a ticket",
+          "request": {
+            "method": "DELETE",
             "header": [
               {
                 "key": "x-api-key",

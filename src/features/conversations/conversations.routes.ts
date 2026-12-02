@@ -24,6 +24,7 @@ export function createConversationsRouter(chatRateLimiters: RequestHandler[]) {
     validate({ params: conversationParams, body: updateConversationBody }),
     controller.update,
   );
+  router.delete('/:conversationId', validate({ params: conversationParams }), controller.delete);
   router.post(
     '/:conversationId/messages',
     validate({ params: conversationParams, body: sendMessageBody }),

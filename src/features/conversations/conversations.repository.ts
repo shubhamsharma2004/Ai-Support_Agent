@@ -51,6 +51,18 @@ export const conversationsRepository = {
     return row;
   },
 
+  /**
+   * Deletes the conversation; messages, summaries and tool executions go with it
+   * (ON DELETE CASCADE). Tickets stay, with conversation_id set to null.
+   */
+  async delete(orgId: string, conversationId: string): Promise<boolean> {
+    const deleted = await db
+      .delete(conversations)
+      .where(scoped(orgId, conversationId))
+      .returning({ id: conversations.id });
+    return deleted.length > 0;
+  },
+
   /** All messages, oldest first. seq (not created_at) gives the true order. */
   async listMessages(orgId: string, conversationId: string, afterSeq = 0): Promise<MessageRow[]> {
     return db

@@ -149,6 +149,7 @@ export const API_CATALOG: Endpoint[] = [
     summary: 'Close or reopen a conversation', params: conversationParams, body: updateConversationBody,
     example: { status: 'closed' }, responses: { 200: 'Conversation', 404: 'Not found', ...common },
   },
+  { method: 'delete', path: '/api/v1/conversations/:conversationId', tag: 'Conversations', auth: 'tenant', summary: 'Delete a conversation with its messages and memory (its tickets are kept)', params: conversationParams, responses: { 204: 'Deleted', 404: 'Not found', ...common } },
   {
     method: 'post', path: '/api/v1/conversations/:conversationId/messages', tag: 'Conversations', auth: 'tenant',
     summary: 'Chat: send a message and get the agent reply',
@@ -167,6 +168,7 @@ export const API_CATALOG: Endpoint[] = [
   // --- Tickets ---
   { method: 'get', path: '/api/v1/tickets', tag: 'Tickets', auth: 'tenant', summary: 'Support tickets and escalations', query: listTicketsQuery, responses: { 200: 'Tickets', ...common } },
   { method: 'get', path: '/api/v1/tickets/:ticketId', tag: 'Tickets', auth: 'tenant', summary: 'One ticket', params: ticketParams, responses: { 200: 'Ticket', 404: 'Not found', ...common } },
+  { method: 'delete', path: '/api/v1/tickets/:ticketId', tag: 'Tickets', auth: 'tenant', summary: 'Delete a ticket', params: ticketParams, responses: { 204: 'Deleted', 404: 'Not found', ...common } },
   {
     method: 'patch', path: '/api/v1/tickets/:ticketId', tag: 'Tickets', auth: 'tenant',
     summary: 'Update a ticket status', params: ticketParams, body: updateTicketBody,

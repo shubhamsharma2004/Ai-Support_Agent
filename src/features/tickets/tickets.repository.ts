@@ -75,6 +75,14 @@ export const ticketsRepository = {
     return row;
   },
 
+  async delete(orgId: string, ticketId: string): Promise<boolean> {
+    const deleted = await db
+      .delete(tickets)
+      .where(and(eq(tickets.orgId, orgId), eq(tickets.id, ticketId)))
+      .returning({ id: tickets.id });
+    return deleted.length > 0;
+  },
+
   async updateStatus(
     orgId: string,
     ticketId: string,

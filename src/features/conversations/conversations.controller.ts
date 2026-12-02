@@ -34,6 +34,13 @@ export const conversationsController = {
     res.json(await conversationsService.updateStatus(orgId, conversationId, status));
   },
 
+  async delete(req: Request, res: Response) {
+    const { orgId } = requireTenant(req);
+    const { conversationId } = req.params as Params;
+    await conversationsService.delete(orgId, conversationId);
+    res.status(204).end();
+  },
+
   async sendMessage(req: Request, res: Response) {
     const { orgId } = requireTenant(req);
     const { conversationId } = req.params as Params;

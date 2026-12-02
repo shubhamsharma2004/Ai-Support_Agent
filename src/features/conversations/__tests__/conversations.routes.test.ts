@@ -219,6 +219,26 @@ describe('conversations and chat API', () => {
     expect(otherOrg.body.totals.llmCalls).toBe(0);
   });
 
+  it('deletes a conversation and its messages but keeps its tickets', async () => {
+    llmHolder.current = new ScriptedLlm([
+      toolCallStep('escalate_to_human', { reason: 'Customer asked for a person' }),
+      replyStep('A human agent will follow up.'),
+    ]);
+    const conversationId = await startConversation();
+    await send(conversationId, 'I want a human');
+
+    expect((await request(app).delete(`/api/v1/conversations/${conversationId}`).set(as(evergreen))).status).toBe(404);
+
+    const res = await request(app).delete(`/api/v1/conversations/${conversationId}`).set(as(acme));
+    expect(res.status).toBe(204);
+    expect((await request(app).get(`/api/v1/conversations/${conversationId}`).set(as(acme))).status).toBe(404);
+
+    const { messages } = await import('../../../shared/db/schema.js');
+    expect(await db.select().from(messages).where(eq(messages.conversationId, conversationId))).toEqual([]);
+    const [ticket] = await db.select().from(tickets);
+    expect(ticket).toMatchObject({ kind: 'escalation', conversationId: null, customerId });
+  });
+
   it("doesn't let another org read or write a conversation", async () => {
     llmHolder.current = new ScriptedLlm([replyStep('Hi!')]);
     const conversationId = await startConversation();

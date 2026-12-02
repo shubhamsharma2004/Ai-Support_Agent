@@ -15,6 +15,13 @@ export const ticketsController = {
     res.json(await ticketsService.get(orgId, ticketId));
   },
 
+  async delete(req: Request, res: Response) {
+    const { orgId } = requireTenant(req);
+    const { ticketId } = req.params as { ticketId: string };
+    await ticketsService.delete(orgId, ticketId);
+    res.status(204).end();
+  },
+
   async update(req: Request, res: Response) {
     const { orgId } = requireTenant(req);
     const { ticketId } = req.params as { ticketId: string };
