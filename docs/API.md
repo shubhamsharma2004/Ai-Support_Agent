@@ -196,6 +196,25 @@ Poll this to follow processing:
 ```
 A failed document explains why, e.g. `"status": "failed", "errorMessage": "No text could be extracted (scanned PDFs need OCR, which is not supported)"`.
 
+### `GET /api/v1/knowledge-bases/:kbId/documents/:documentId/chunks`
+The extracted text as stored chunks, in order: exactly what the agent searches.
+```json
+{
+  "items": [
+    { "id": "c2d4…", "chunkIndex": 0, "content": "Acme Gadgets Limited Warranty\nWarranty period\nAll Acme Gadgets electronics come with a 1-year limited warranty…", "tokenCount": 302 }
+  ]
+}
+```
+
+### `GET /api/v1/knowledge-bases/:kbId/documents/:documentId/file`
+The original uploaded file (`application/pdf` or `text/plain; charset=utf-8`), with a
+`Content-Disposition` carrying the original filename.
+```bash
+curl -H "x-api-key: $KEY" -o warranty.pdf $API/api/v1/knowledge-bases/$KB_ID/documents/$DOC_ID/file
+```
+`404` if the file is no longer stored (for example after a restart on hosting with a temporary
+disk); the chunks stay searchable.
+
 ### `DELETE /api/v1/knowledge-bases/:kbId/documents/:documentId`
 `204`. Removes the document, its chunks, its file and any queued job.
 
