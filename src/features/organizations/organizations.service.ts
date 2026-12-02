@@ -33,12 +33,12 @@ export function clearTenantCache(): void {
 }
 
 /**
- * The org-specific part of the system prompt (persona, tone). Non-negotiable rules
- * (answer only from sources, prompt-injection defence) are added by the agent feature,
- * so a tenant can change its persona but can't switch those rules off.
+ * The org-specific part of the system prompt (brand name, voice, focus). The agent adds
+ * the non-negotiable rules and the platform persona (how every assistant communicates),
+ * so a new organization only needs this one line and can refine it later.
  */
 export function defaultSystemPrompt(orgName: string): string {
-  return `You are a friendly, professional customer support assistant for ${orgName}. Keep answers short and clear.`;
+  return `You are the support assistant for ${orgName}. Represent the ${orgName} brand in a friendly, helpful way.`;
 }
 
 export function slugify(name: string): string {

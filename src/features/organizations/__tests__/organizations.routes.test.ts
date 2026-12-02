@@ -135,6 +135,17 @@ describe('current organization API', () => {
     expect(active.body.version).toBe(1);
   });
 
+  it('previews the full system prompt: rules, platform persona and this org\'s persona', async () => {
+    const org = await createOrg(app, 'Gada Electronics');
+    const res = await request(app).get('/api/v1/agent/system-prompt').set('x-api-key', org.apiKey);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ rulesVersion: expect.stringMatching(/^rules-v/), organizationPromptVersion: 1 });
+    expect(res.body.organizationPersona).toContain('Gada Electronics');
+    expect(res.body.systemPrompt).toContain(res.body.platformPersona);
+    expect(res.body.systemPrompt).toContain(res.body.organizationPersona);
+    expect(res.body.systemPrompt).toContain('Example Customer');
+  });
+
   it('keeps prompts separate per organization', async () => {
     const acme = await createOrg(app, 'Acme Gadgets');
     const evergreen = await createOrg(app, 'Evergreen Outfitters');

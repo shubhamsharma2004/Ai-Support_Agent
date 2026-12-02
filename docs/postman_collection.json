@@ -1261,6 +1261,30 @@
               ]
             }
           }
+        },
+        {
+          "name": "The full system prompt the LLM receives (rules, platform persona, organization persona)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "x-api-key",
+                "value": "{{apiKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/agent/system-prompt",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "agent",
+                "system-prompt"
+              ]
+            }
+          }
         }
       ]
     },

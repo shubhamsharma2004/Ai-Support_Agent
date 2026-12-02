@@ -177,5 +177,6 @@ export const API_CATALOG: Endpoint[] = [
 
   // --- Tools and usage ---
   { method: 'get', path: '/api/v1/tools', tag: 'Tools', auth: 'tenant', summary: 'Tool definitions sent to the LLM', responses: { 200: 'Tools', 401: common[401] } },
+  { method: 'get', path: '/api/v1/agent/system-prompt', tag: 'Tools', auth: 'tenant', summary: 'The full system prompt the LLM receives (rules, platform persona, organization persona)', responses: { 200: '{ rulesVersion, organizationPromptVersion, platformPersona, organizationPersona, systemPrompt }', 401: common[401] } },
   { method: 'get', path: '/api/v1/usage', tag: 'Usage', auth: 'tenant', summary: 'Token usage totals, by model and by day', query: usageQuery, responses: { 200: 'Usage report', ...common } },
 ];

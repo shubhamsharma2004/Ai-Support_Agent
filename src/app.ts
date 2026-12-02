@@ -4,6 +4,7 @@ import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
 import { createDocsRouter } from './docs/docs.routes.js';
+import { agentRouter } from './features/agent/agent.routes.js';
 import { createConversationsRouter } from './features/conversations/conversations.routes.js';
 import { customersRouter } from './features/customers/customers.routes.js';
 import { documentsRouter } from './features/documents/documents.routes.js';
@@ -106,6 +107,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use('/api/v1/conversations', tenant, createConversationsRouter(chatRateLimiters));
   app.use('/api/v1/tickets', tenant, ticketsRouter);
   app.use('/api/v1/tools', tenant, toolsRouter);
+  app.use('/api/v1/agent', tenant, agentRouter);
   app.use('/api/v1/usage', tenant, usageRouter);
 
   app.use(notFoundHandler);
