@@ -100,8 +100,16 @@ const fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
   if (route === 'GET /api/v1/knowledge-bases/kb-1/documents') {
     return fakeResponse({
       items: [
-        { id: 'd1', filename: 'refund-policy.txt', status: 'ready', chunkCount: 1, sizeBytes: 1800, createdAt: '2026-12-02T10:00:00Z', errorMessage: null },
-        { id: 'd2', filename: 'scan.pdf', status: 'failed', chunkCount: 0, sizeBytes: 90_000, createdAt: '2026-12-02T10:00:00Z', errorMessage: 'No text could be extracted' },
+        { id: 'd1', knowledgeBaseId: 'kb-1', filename: 'refund-policy.txt', mimeType: 'text/plain', status: 'ready', chunkCount: 2, sizeBytes: 1800, createdAt: '2026-12-02T10:00:00Z', errorMessage: null },
+        { id: 'd2', knowledgeBaseId: 'kb-1', filename: 'scan.pdf', mimeType: 'application/pdf', status: 'failed', chunkCount: 0, sizeBytes: 90_000, createdAt: '2026-12-02T10:00:00Z', errorMessage: 'No text could be extracted' },
+      ],
+    });
+  }
+  if (route === 'GET /api/v1/knowledge-bases/kb-1/documents/d1/chunks') {
+    return fakeResponse({
+      items: [
+        { id: 'c1', chunkIndex: 0, content: 'Refund window: 30 days.', tokenCount: 6 },
+        { id: 'c2', chunkIndex: 1, content: 'Opened earbuds only if defective.', tokenCount: 9 },
       ],
     });
   }
@@ -176,5 +184,24 @@ describe('web console', () => {
     expect(rows[1]).toContain('failed');
     expect(rows[1]).toContain('No text could be extracted');
     expect(document.querySelector('.sidebar a.active')?.textContent).toBe('Knowledge base');
+  });
+
+  it('views a document: its chunks as the agent sees them, closed with Escape', async () => {
+    const viewButton = [...document.querySelectorAll<HTMLButtonElement>('#documents tbody tr:first-child button')].find(
+      (b) => b.textContent === 'View',
+    )!;
+    viewButton.click();
+
+    await waitFor(() => document.querySelectorAll('.modal .chunk').length === 2);
+    expect(text('.modal-header strong')).toBe('refund-policy.txt');
+    const chunks = [...document.querySelectorAll('.modal .chunk')].map((c) => c.textContent);
+    expect(chunks[0]).toContain('Chunk 1 of 2');
+    expect(chunks[1]).toContain('Opened earbuds only if defective.');
+    expect([...document.querySelectorAll('.modal button')].map((b) => b.textContent)).toEqual(
+      expect.arrayContaining(['Open original', 'Download']),
+    );
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(document.querySelector('.modal')).toBeNull();
   });
 });

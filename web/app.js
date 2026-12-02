@@ -717,6 +717,7 @@ async function loadDocuments() {
                 el(
                   'td',
                   { class: 'row' },
+                  el('button', { onclick: () => viewDocument(doc) }, 'View'),
                   el('button', { onclick: () => documentAction(doc, 'reindex') }, 'Reindex'),
                   el('button', { class: 'danger', onclick: () => documentAction(doc, 'delete') }, 'Delete'),
                 ),
@@ -762,6 +763,105 @@ async function documentAction(doc, action) {
     toast(err.message, true);
   }
   await loadDocuments();
+}
+
+// ---------------------------------------------------------------- document viewer
+
+/** A dialog over the page. Closes with the X button, the Escape key or a click outside. */
+function openModal(title, ...content) {
+  const overlay = el('div', { class: 'modal-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (event) => event.key === 'Escape' && close();
+  overlay.addEventListener('click', (event) => event.target === overlay && close());
+  document.addEventListener('keydown', onKey);
+  overlay.append(
+    el(
+      'div',
+      { class: 'modal' },
+      el('div', { class: 'modal-header' }, el('strong', {}, title), el('span', { class: 'spacer' }), el('button', { 'aria-label': 'Close', onclick: close }, 'Close')),
+      el('div', { class: 'modal-body' }, ...content),
+    ),
+  );
+  document.body.append(overlay);
+  return overlay;
+}
+
+function documentUrl(doc, suffix = '') {
+  return `/api/v1/knowledge-bases/${doc.knowledgeBaseId}/documents/${doc.id}${suffix}`;
+}
+
+/** Fetches the original file with the API key in a header (never in the URL, where it would be logged). */
+async function fetchDocumentFile(doc) {
+  const response = await fetch(documentUrl(doc, '/file'), { headers: { 'x-api-key': state.apiKey } });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw new ApiError(response.status, data?.error?.code, data?.error?.message ?? `Request failed (${response.status})`);
+  }
+  return response.blob();
+}
+
+async function openOriginal(doc) {
+  // Opened right away, inside the click: tabs opened after an await are blocked as pop-ups.
+  const tab = window.open('', '_blank');
+  try {
+    const url = URL.createObjectURL(await fetchDocumentFile(doc));
+    if (tab) tab.location.href = url;
+    else saveBlobUrl(url, doc.filename);
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (err) {
+    tab?.close();
+    toast(err.message, true);
+  }
+}
+
+async function downloadOriginal(doc) {
+  const url = URL.createObjectURL(await fetchDocumentFile(doc));
+  saveBlobUrl(url, doc.filename);
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function saveBlobUrl(url, filename) {
+  const link = el('a', { href: url, download: filename, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+async function viewDocument(doc) {
+  const chunkList = el('div', { class: 'chunks' }, el('p', { class: 'muted' }, 'Loading...'));
+  openModal(
+    doc.filename,
+    el(
+      'div',
+      { class: 'row' },
+      badge(doc.status),
+      el('span', { class: 'muted small' }, `${formatBytes(doc.sizeBytes)} · ${doc.mimeType} · uploaded ${formatDate(doc.createdAt)}`),
+      el('span', { class: 'spacer' }),
+      el('button', { onclick: () => openOriginal(doc) }, 'Open original'),
+      el('button', { onclick: () => downloadOriginal(doc) }, 'Download'),
+    ),
+    doc.errorMessage ? el('p', { class: 'error-text' }, doc.errorMessage) : null,
+    el('h3', {}, 'Extracted text, as the agent sees it'),
+    el('p', { class: 'muted small' }, 'The worker extracts the text, cleans it up and splits it into chunks of about 800 tokens. Each chunk is embedded and searched on its own.'),
+    chunkList,
+  );
+
+  const chunks = (await api(documentUrl(doc, '/chunks'))).items;
+  chunkList.replaceChildren(
+    ...(chunks.length
+      ? chunks.map((chunk) =>
+          el(
+            'div',
+            { class: 'chunk' },
+            el('div', { class: 'muted small' }, `Chunk ${chunk.chunkIndex + 1} of ${chunks.length} · ~${chunk.tokenCount} tokens`),
+            el('p', {}, chunk.content),
+          ),
+        )
+      : [el('p', { class: 'empty' }, doc.status === 'ready' ? 'This document has no chunks.' : `No chunks yet: the document is ${doc.status}.`)]),
+  );
 }
 
 async function runSearch(event) {
