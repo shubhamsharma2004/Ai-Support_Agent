@@ -718,6 +718,32 @@ generated from it, so the documentation can't drift from what the API accepts.
 
 ---
 
+## What the first live run taught me
+
+The test suite fakes the LLM and the embeddings, so some problems only showed up against the
+real services (Neon Postgres, Redis Cloud, Gemini):
+
+- **Gemini 3 "thought signatures".** Gemini 3 models attach an opaque signature to every tool
+  call (`extra_content.google.thought_signature`) and reject the follow-up request with
+  HTTP 400 unless it is sent back unchanged. My code kept only id, name and arguments. The
+  fix is provider-neutral: any extra fields on a tool call are stored with the message and
+  replayed as-is. A fake LLM can't catch this kind of provider contract, which is why a real
+  smoke test still matters.
+- **The similarity threshold needs real numbers.** My first guess (0.6) would have made the
+  agent say "I don't know" for 6 of 17 answerable questions: real `gemini-embedding-001`
+  scores were 0.54–0.73 for relevant chunks and 0.35–0.45 for unrelated questions. The eval
+  script showed 0.5 finds all 17 while still rejecting most off-topic questions. That's exactly
+  what the eval script is for.
+- **A connection that kept a script alive.** BullMQ doesn't close a Redis connection it was
+  given, so the seed script finished its work but never exited. The API and worker hid this
+  because their shutdown ends with `process.exit`. Now `closeIngestionQueue()` closes the
+  connection too, and a test checks it.
+- **Citations were too generous.** Every retrieved chunk was cited, even ones the answer didn't
+  use. Citations are now narrowed to the documents the reply names in its "(source: ...)" note.
+- **Providers have bad moments.** Gemini returned 503 "high demand" and timeouts for some
+  models. Retry with backoff handles short blips; the Groq fallback is what keeps chat working
+  through a longer outage.
+
 ## Trade-offs I made
 
 | Decision | Why | Cost |
