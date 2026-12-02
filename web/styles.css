@@ -38,12 +38,20 @@
 
 * { box-sizing: border-box; }
 
+/* App shell: header on top, the rest fills the viewport exactly. dvh follows the visible
+   height on phones (browser bars appearing/disappearing). */
+html, body { height: 100%; }
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
   font-size: 14px;
   line-height: 1.45;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 
 a { color: var(--accent); }
@@ -99,12 +107,13 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
   background: var(--accent);
   color: var(--accent-text);
 }
-.tenant { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tenant { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .tenant label { color: var(--muted); }
+.tenant select, .tenant input { max-width: 100%; }
 .tenant-status { color: var(--muted); font-size: 13px; }
 .tenant-status.error { color: var(--danger); }
 
-.layout { display: grid; grid-template-columns: 200px 1fr; min-height: calc(100vh - 53px); }
+.layout { display: grid; grid-template-columns: 200px 1fr; min-height: 0; }
 
 .sidebar {
   display: flex;
@@ -124,7 +133,11 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 .sidebar a[data-view].active { background: var(--surface-2); font-weight: 600; color: var(--accent); }
 .sidebar-note { margin-top: auto; color: var(--muted); font-size: 12px; }
 
-.view { padding: 20px; min-width: 0; }
+.view { padding: 20px; min-width: 0; min-height: 0; overflow-y: auto; }
+
+.table-wrap { overflow-x: auto; }
+.table-wrap table { min-width: 560px; }
+.mobile-only { display: none; }
 
 .panel {
   background: var(--surface);
@@ -167,7 +180,8 @@ td .error-text { color: var(--danger); font-size: 12px; }
 
 /* ---------- Chat ---------- */
 
-.chat { display: grid; grid-template-columns: 280px 1fr; gap: 16px; height: calc(100vh - 93px); }
+.chat { display: grid; grid-template-columns: 280px 1fr; gap: 16px; height: 100%; min-height: 0; }
+.view:has(.chat) { overflow: hidden; }
 .chat-side { display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
 .chat-side select { width: 100%; }
 .conversation-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
@@ -193,14 +207,27 @@ td .error-text { color: var(--danger); font-size: 12px; }
 .message.assistant { align-self: flex-start; background: var(--surface-2); border-bottom-left-radius: 4px; }
 .message.error { align-self: flex-start; color: var(--danger); background: none; border: 1px solid var(--danger); }
 .message .typing { color: var(--muted); }
+.typing::after {
+  content: '';
+  display: inline-block;
+  width: 1.2em;
+  text-align: left;
+  animation: dots 1.2s steps(4, end) infinite;
+}
+@keyframes dots {
+  0% { content: ''; }
+  25% { content: '.'; }
+  50% { content: '..'; }
+  75% { content: '...'; }
+}
 .sources { margin-top: 6px; font-size: 12px; color: var(--muted); white-space: normal; }
 .meta { margin-top: 4px; font-size: 11px; color: var(--muted); white-space: normal; }
 
 .activity { align-self: flex-start; font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
 .activity code { font-size: 11px; background: var(--surface-2); padding: 1px 6px; border-radius: 6px; }
 
-.composer { display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
-.composer textarea { min-height: 42px; max-height: 160px; }
+.composer { display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); align-items: flex-end; }
+.composer textarea { min-height: 42px; max-height: 160px; resize: none; overflow-y: auto; }
 .suggestions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; }
 .suggestions button { font-size: 12px; padding: 4px 10px; border-radius: 999px; }
 
@@ -243,10 +270,55 @@ td .error-text { color: var(--danger); font-size: 12px; }
 }
 .toast.error { background: var(--danger); color: #fff; }
 
+/* ---------- Tablet and phone ---------- */
+
 @media (max-width: 860px) {
-  .layout { grid-template-columns: 1fr; }
-  .sidebar { flex-direction: row; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); }
+  .topbar { padding: 8px 12px; flex-wrap: wrap; }
+  .tenant { width: 100%; }
+  .tenant label { display: none; }
+  .tenant select { flex: 1; }
+  .tenant-status { width: 100%; }
+
+  /* The side menu becomes a tab bar under the header. */
+  .layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .sidebar {
+    flex-direction: row;
+    gap: 4px;
+    padding: 6px 8px;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .sidebar a[data-view] { white-space: nowrap; padding: 6px 12px; }
   .sidebar-note { display: none; }
-  .chat { grid-template-columns: 1fr; height: auto; }
-  .chat-main { min-height: 70vh; }
+  .view { padding: 10px; }
+
+  /* Chat: the conversation list is a panel that slides over the thread on demand. */
+  .chat { grid-template-columns: 1fr; gap: 0; position: relative; }
+  .chat-side {
+    display: none;
+    position: absolute;
+    inset: 0 0 auto 0;
+    max-height: 75%;
+    z-index: 5;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+  }
+  .chat.show-list .chat-side { display: flex; }
+  .mobile-only { display: inline-block; }
+  .chat-header { padding: 10px 12px; flex-wrap: wrap; }
+  .thread { padding: 12px; }
+  .message { max-width: 88%; }
+  .composer { padding: 10px 12px; }
+  .suggestions { padding: 0 12px 10px; flex-wrap: nowrap; overflow-x: auto; }
+  .suggestions button { white-space: nowrap; }
+
+  .panel { padding: 12px; }
+  .row > input, .row > select { flex: 1 1 160px; min-width: 0; }
+  button { min-height: 36px; }
+}
+
+@media (max-width: 480px) {
+  .brand span:last-child { display: none; }
+  .message { max-width: 94%; }
+  .stats { grid-template-columns: 1fr 1fr; }
 }

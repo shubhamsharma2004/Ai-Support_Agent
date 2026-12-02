@@ -90,6 +90,24 @@ function richText(text) {
   return fragment;
 }
 
+/** Tables scroll sideways inside this wrapper on narrow screens instead of breaking the layout. */
+const tableWrap = (table) => el('div', { class: 'table-wrap' }, table);
+
+/** On phones the conversation list is a panel toggled from the chat header. */
+function conversationsToggle() {
+  return el(
+    'button',
+    { class: 'mobile-only', type: 'button', onclick: () => $('.chat')?.classList.toggle('show-list') },
+    'Conversations',
+  );
+}
+
+/** Grows the message box with its content, up to the CSS max-height. */
+function autosize(textarea) {
+  textarea.style.height = 'auto';
+  textarea.style.height = `${textarea.scrollHeight}px`;
+}
+
 const formatDate = (value) => (value ? new Date(value).toLocaleString() : '');
 const formatBytes = (bytes) =>
   bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -310,6 +328,7 @@ async function renderChat(root) {
             rows: 1,
             maxLength: 4000,
             placeholder: 'Write a message as the customer...',
+            oninput: (event) => autosize(event.target),
             onkeydown: (event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
@@ -367,12 +386,13 @@ async function newConversation() {
 async function openConversation(conversationId) {
   state.conversationId = conversationId;
   renderConversationList();
+  $('.chat')?.classList.remove('show-list');
   const thread = $('#thread');
   const header = $('#chat-header');
   const suggestions = $('#suggestions');
 
   if (!conversationId) {
-    header.replaceChildren(el('strong', {}, 'New conversation'));
+    header.replaceChildren(conversationsToggle(), el('strong', {}, 'New conversation'));
     thread.replaceChildren(
       el('p', { class: 'empty' }, 'Ask a question as this customer. The agent decides whether to search documents, call tools, ask for details or escalate.'),
     );
@@ -418,6 +438,7 @@ async function openConversation(conversationId) {
 
 function renderChatHeader(conversation) {
   $('#chat-header').replaceChildren(
+    conversationsToggle(),
     el('strong', { class: 'conversation-title' }, conversation.title ?? 'Conversation'),
     badge(conversation.status),
     el('span', { class: 'spacer' }),
@@ -440,6 +461,7 @@ async function setConversationStatus(conversationId, status) {
 function fillMessage(text) {
   const input = $('#message-input');
   input.value = text;
+  autosize(input);
   input.focus();
 }
 
@@ -494,6 +516,7 @@ async function sendMessage(event) {
   state.sending = true;
   $('#send-button').disabled = true;
   input.value = '';
+  autosize(input);
   $('#suggestions').replaceChildren();
   const thread = $('#thread');
   thread.querySelector('.empty')?.remove();
@@ -675,7 +698,7 @@ async function loadDocuments() {
   const documents = (await api(`/api/v1/knowledge-bases/${state.knowledgeBaseId}/documents`)).items;
   container.replaceChildren(
     documents.length
-      ? el(
+      ? tableWrap(el(
           'table',
           {},
           el('thead', {}, el('tr', {}, ['File', 'Status', 'Chunks', 'Size', 'Uploaded', ''].map((h) => el('th', {}, h)))),
@@ -700,7 +723,7 @@ async function loadDocuments() {
               ),
             ),
           ),
-        )
+        ))
       : el('p', { class: 'empty' }, 'No documents yet. Upload one above.'),
   );
 
@@ -798,7 +821,7 @@ async function loadTickets() {
 
   $('#tickets').replaceChildren(
     tickets.length
-      ? el(
+      ? tableWrap(el(
           'table',
           {},
           el('thead', {}, el('tr', {}, ['Reference', 'Kind', 'Subject', 'Customer', 'Priority', 'Status', 'Created'].map((h) => el('th', {}, h)))),
@@ -827,7 +850,7 @@ async function loadTickets() {
               ),
             ),
           ),
-        )
+        ))
       : el('p', { class: 'empty' }, 'No tickets. Ask the agent to report a problem or talk to a human.'),
   );
 }
@@ -863,7 +886,7 @@ async function renderSettings(root) {
         el('div', { class: 'row', style: 'margin-top:8px' }, el('button', { class: 'primary', type: 'submit' }, 'Save as new version'), el('span', { class: 'muted small' }, `Active: version ${active.version}`)),
       ),
       el('h3', {}, 'Versions'),
-      el(
+      tableWrap(el(
         'table',
         {},
         el('thead', {}, el('tr', {}, ['Version', 'Content', 'Created', ''].map((h) => el('th', {}, h)))),
@@ -881,7 +904,7 @@ async function renderSettings(root) {
             ),
           ),
         ),
-      ),
+      )),
     ),
     el(
       'section',
