@@ -68,6 +68,8 @@ export const envSchema = z
     MAX_UPLOAD_MB: z.coerce.number().positive().max(50).default(10),
     // How many documents one worker process ingests in parallel.
     INGESTION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
+    // Run the ingestion worker inside the API process (for single-service hosting).
+    RUN_WORKER_IN_API: z.stringbool().default(false),
   })
   .superRefine((env, ctx) => {
     if (env.SUMMARY_TRIGGER_MESSAGES <= env.MEMORY_WINDOW_MESSAGES) {
