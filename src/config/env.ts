@@ -52,6 +52,15 @@ export const envSchema = z
     RETRIEVAL_TOP_K: z.coerce.number().int().min(1).max(20).default(5),
     RETRIEVAL_MIN_SCORE: z.coerce.number().min(0).max(1).default(0.6),
 
+    // Conversation memory: the last N messages are sent raw; once more than
+    // SUMMARY_TRIGGER messages are unsummarized, the older ones are folded into a summary.
+    MEMORY_WINDOW_MESSAGES: z.coerce.number().int().min(2).max(100).default(12),
+    SUMMARY_TRIGGER_MESSAGES: z.coerce.number().int().min(4).max(500).default(24),
+
+    // Chat requests per minute, per conversation and per organization.
+    CHAT_RATE_LIMIT_PER_CONVERSATION: z.coerce.number().int().positive().default(10),
+    CHAT_RATE_LIMIT_PER_ORG: z.coerce.number().int().positive().default(120),
+
     // Uploaded files are stored on local disk under this directory.
     UPLOAD_DIR: z.string().min(1).default('./uploads'),
     MAX_UPLOAD_MB: z.coerce.number().positive().max(50).default(10),
@@ -59,6 +68,13 @@ export const envSchema = z
     INGESTION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
   })
   .superRefine((env, ctx) => {
+    if (env.SUMMARY_TRIGGER_MESSAGES <= env.MEMORY_WINDOW_MESSAGES) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SUMMARY_TRIGGER_MESSAGES'],
+        message: 'SUMMARY_TRIGGER_MESSAGES must be larger than MEMORY_WINDOW_MESSAGES',
+      });
+    }
     // A half-configured fallback is a silent misconfiguration; fail at boot instead.
     const fallbackParts = [
       env.FALLBACK_LLM_BASE_URL,
